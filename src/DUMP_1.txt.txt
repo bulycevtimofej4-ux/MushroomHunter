@@ -1,0 +1,5071 @@
+--- PATH: ServerScriptService.MushroomSpawn (Script) ---
+-- Система спавна 12 детализированных воксельных грибов (без звуков)
+-- Поместить строго в ServerScriptService -> Script!
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local world = workspace:WaitForChild("VoxelWorld")
+local spotsFolder = world:WaitForChild("MushroomSpots")
+
+local langEvent = ReplicatedStorage:FindFirstChild("SetLanguageEvent")
+if not langEvent then
+	local ev = Instance.new("RemoteEvent")
+	ev.Name = "SetLanguageEvent"
+	ev.Parent = ReplicatedStorage
+	langEvent = ev
+end
+
+langEvent.OnServerEvent:Connect(function(player, lang)
+	if lang == "RU" or lang == "EN" then
+		player:SetAttribute("Language", lang)
+	end
+end)
+
+local function setupPlayer(player)
+	if not player:GetAttribute("Language") then
+		player:SetAttribute("Language", "EN")
+	end
+
+	if player:FindFirstChild("leaderstats") then return end
+
+	local leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+	leaderstats.Parent = player
+
+	local mushrooms = Instance.new("IntValue")
+	mushrooms.Name = "Грибы"
+	mushrooms.Value = 0
+	mushrooms.Parent = leaderstats
+
+	local coins = Instance.new("IntValue")
+	coins.Name = "Монеты"
+	coins.Value = 0
+	coins.Parent = leaderstats
+
+	local level = Instance.new("IntValue")
+	level.Name = "Уровень"
+	level.Value = 1
+	level.Parent = leaderstats
+
+	local xp = Instance.new("IntValue")
+	xp.Name = "XP"
+	xp.Value = 0
+	xp.Parent = player
+
+	xp.Changed:Connect(function(newXp)
+		if newXp < 0 then
+			xp.Value = 0
+			return
+		end
+		local needed = level.Value * 50
+		if newXp >= needed then
+			xp.Value = newXp - needed
+			level.Value += 1
+		end
+	end)
+end
+
+Players.PlayerAdded:Connect(setupPlayer)
+for _, p in Players:GetPlayers() do
+	setupPlayer(p)
+end
+
+local function voxel(origin, yaw, offset, size, color, parent, mat)
+	local p = Instance.new("Part")
+	p.Size = size
+	p.CFrame = CFrame.new(origin) * CFrame.Angles(0, yaw, 0) * CFrame.new(offset)
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.Material = mat or Enum.Material.SmoothPlastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Color = color
+	p.Parent = parent
+	return p
+end
+
+local function addRootFoliage(origin, yaw, v, parent, hasLeaf)
+	local g1 = Color3.fromRGB(78, 152, 52)
+	local g2 = Color3.fromRGB(98, 176, 66)
+	local g3 = Color3.fromRGB(62, 126, 42)
+
+	voxel(origin, yaw, Vector3.new(v * 2.2, v * 0.6, v * 1.4), Vector3.new(v * 0.45, v * 1.2, v * 0.45), g1, parent)
+	voxel(origin, yaw, Vector3.new(v * 2.6, v * 0.4, v * 1.1), Vector3.new(v * 0.4, v * 0.8, v * 0.4), g2, parent)
+	voxel(origin, yaw, Vector3.new(-v * 2.1, v * 0.7, -v * 1.5), Vector3.new(v * 0.45, v * 1.4, v * 0.45), g2, parent)
+	voxel(origin, yaw, Vector3.new(-v * 1.8, v * 0.45, -v * 2.0), Vector3.new(v * 0.4, v * 0.9, v * 0.4), g3, parent)
+	voxel(origin, yaw, Vector3.new(v * 1.3, v * 0.5, -v * 2.3), Vector3.new(v * 0.4, v * 1.0, v * 0.4), g1, parent)
+
+	if hasLeaf then
+		local leaf = Color3.fromRGB(176, 114, 44)
+		local leafDark = Color3.fromRGB(142, 86, 30)
+		voxel(origin, yaw, Vector3.new(-v * 2.4, v * 0.12, v * 1.8), Vector3.new(v * 1.8, v * 0.22, v * 1.2), leaf, parent)
+		voxel(origin, yaw, Vector3.new(-v * 3.1, v * 0.12, v * 2.2), Vector3.new(v * 0.9, v * 0.22, v * 0.7), leafDark, parent)
+	end
+end
+
+for _, child in world:GetChildren() do
+	if child.Name == "ActiveMushroom" or child.Name == "VoxelMushroom" then
+		child:Destroy()
+	end
+end
+
+-- 12 грибов по возрастанию редкости (сумма весов = 1000)
+local MUSHROOMS = {
+	-- COMMON (780 / 1000 = 78.0%)
+	{ Id = "DeathCap",      NameEN = "Death Cap",        NameRU = "Бледная поганка", Rarity = "COMMON",   Price = 0,  BaseXP = -4, Weight = 60  },
+	{ Id = "FlyAgaric",     NameEN = "Fly Agaric",       NameRU = "Мухомор",         Rarity = "COMMON",   Price = 3,  BaseXP = 2,  Weight = 200 },
+	{ Id = "Russula",       NameEN = "Russula",          NameRU = "Сыроежка",        Rarity = "COMMON",   Price = 5,  BaseXP = 5,  Weight = 180 },
+	{ Id = "SlipperyJack",  NameEN = "Slippery Jack",    NameRU = "Маслёнок",        Rarity = "COMMON",   Price = 9,  BaseXP = 11, Weight = 100 },
+	{ Id = "MossBolete",    NameEN = "Moss Bolete",      NameRU = "Моховик",         Rarity = "COMMON",   Price = 10, BaseXP = 12, Weight = 90  },
+	{ Id = "Parasol",       NameEN = "Parasol",          NameRU = "Зонтик",          Rarity = "COMMON",   Price = 12, BaseXP = 15, Weight = 80  },
+	{ Id = "HoneyFungus",   NameEN = "Honey Fungus",     NameRU = "Опёнок",          Rarity = "COMMON",   Price = 14, BaseXP = 16, Weight = 70  },
+
+	-- UNCOMMON (202 / 1000 = 20.2%)
+	{ Id = "SaffronCap",    NameEN = "Saffron Milk Cap", NameRU = "Рыжик",           Rarity = "UNCOMMON", Price = 18, BaseXP = 20, Weight = 80  },
+	{ Id = "WoollyMilkcap", NameEN = "Woolly Milkcap",   NameRU = "Волнушка",        Rarity = "UNCOMMON", Price = 20, BaseXP = 24, Weight = 60  },
+	{ Id = "WhiteMilkcap",  NameEN = "White Milkcap",    NameRU = "Груздь",          Rarity = "UNCOMMON", Price = 25, BaseXP = 30, Weight = 35  },
+	{ Id = "Porcini",       NameEN = "Porcini",          NameRU = "Белый гриб",      Rarity = "UNCOMMON", Price = 28, BaseXP = 32, Weight = 27  },
+
+	-- RARE (18 / 1000 = 1.8%)
+	{ Id = "Morel",         NameEN = "Morel",            NameRU = "Сморчок",         Rarity = "RARE",     Price = 35, BaseXP = 50, Weight = 18  },
+}
+
+local TOTAL_WEIGHT = 0
+for _, m in MUSHROOMS do
+	TOTAL_WEIGHT += m.Weight
+end
+
+local function pickRandomMushroom()
+	local r = math.random(1, TOTAL_WEIGHT)
+	local acc = 0
+	for _, m in MUSHROOMS do
+		acc += m.Weight
+		if r <= acc then
+			return m
+		end
+	end
+	return MUSHROOMS[2]
+end
+
+local function buildMushroomModel(id, basePos, mush)
+	local yaw = math.rad(math.random(0, 359))
+
+	if id == "DeathCap" then
+		local v = 0.28
+		local volva = Color3.fromRGB(224, 228, 214)
+		local stem = Color3.fromRGB(242, 245, 236)
+		local gill = Color3.fromRGB(232, 236, 224)
+		local cap = Color3.fromRGB(178, 194, 152)
+		local capTop = Color3.fromRGB(152, 168, 126)
+
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 0.9, 0), Vector3.new(v * 2.8, v * 1.8, v * 2.8), volva, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 2.1, 0), Vector3.new(v * 2.2, v * 0.8, v * 2.2), volva, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.5, 0), Vector3.new(v * 1.4, v * 2.2, v * 1.4), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.5, 0), Vector3.new(v * 2.8, v * 0.4, v * 2.8), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.1, 0), Vector3.new(v * 3.2, v * 0.5, v * 3.2), volva, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.6, 0), Vector3.new(v * 1.3, v * 2.0, v * 1.3), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.6, 0), Vector3.new(v * 6.8, v * 0.5, v * 6.8), gill, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 7.2, 0), Vector3.new(v * 7.6, v * 0.8, v * 7.6), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 8.0, 0), Vector3.new(v * 6.2, v * 0.8, v * 6.2), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 8.7, 0), Vector3.new(v * 4.2, v * 0.7, v * 4.2), capTop, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 9.3, 0), Vector3.new(v * 2.2, v * 0.5, v * 2.2), capTop, mush)
+		addRootFoliage(basePos, yaw, v * 1.5, mush, false)
+		return stemPart
+
+	elseif id == "FlyAgaric" then
+		local v = 0.28
+		local stem = Color3.fromRGB(248, 242, 228)
+		local stemShade = Color3.fromRGB(226, 216, 198)
+		local capRed = Color3.fromRGB(216, 38, 38)
+		local capDark = Color3.fromRGB(178, 26, 28)
+		local dot = Color3.fromRGB(255, 253, 248)
+
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 0.8, 0), Vector3.new(v * 2.8, v * 1.6, v * 2.8), stemShade, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 2.3, 0), Vector3.new(v * 2.1, v * 1.6, v * 2.1), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.5, 0), Vector3.new(v * 3.1, v * 0.5, v * 3.1), stemShade, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.6, 0), Vector3.new(v * 1.9, v * 1.8, v * 1.9), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.6, 0), Vector3.new(v * 7.6, v * 0.5, v * 7.6), stemShade, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.3, 0), Vector3.new(v * 8.6, v * 0.9, v * 8.6), capDark, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 7.2, 0), Vector3.new(v * 7.4, v * 0.9, v * 7.4), capRed, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 8.1, 0), Vector3.new(v * 5.6, v * 0.9, v * 5.6), capRed, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 8.9, 0), Vector3.new(v * 3.4, v * 0.7, v * 3.4), capRed, mush)
+		local spots = {
+			{ Vector3.new(v * 3.1, v * 6.8, v * 1.6), Vector3.new(v * 1.2, v * 0.6, v * 1.2) },
+			{ Vector3.new(-v * 2.9, v * 6.8, -v * 1.8), Vector3.new(v * 1.3, v * 0.6, v * 1.3) },
+			{ Vector3.new(v * 1.5, v * 6.8, -v * 3.0), Vector3.new(v * 1.0, v * 0.6, v * 1.0) },
+			{ Vector3.new(-v * 1.6, v * 6.8, v * 3.1), Vector3.new(v * 1.1, v * 0.6, v * 1.1) },
+			{ Vector3.new(v * 2.2, v * 7.7, -v * 1.4), Vector3.new(v * 1.2, v * 0.6, v * 1.2) },
+			{ Vector3.new(-v * 2.1, v * 7.7, v * 1.5), Vector3.new(v * 1.2, v * 0.6, v * 1.2) },
+			{ Vector3.new(0, v * 8.6, v * 1.7), Vector3.new(v * 1.1, v * 0.5, v * 1.1) },
+			{ Vector3.new(-v * 0.8, v * 9.3, -v * 0.5), Vector3.new(v * 1.0, v * 0.4, v * 1.0) },
+		}
+		for _, s in spots do
+			voxel(basePos, yaw, s[1], s[2], dot, mush)
+		end
+		addRootFoliage(basePos, yaw, v * 1.5, mush, true)
+		return stemPart
+
+	elseif id == "Russula" then
+		local v = 0.27
+		local stem = Color3.fromRGB(250, 248, 244)
+		local gill = Color3.fromRGB(238, 234, 224)
+		local capRim = Color3.fromRGB(224, 92, 128)
+		local capMid = Color3.fromRGB(196, 54, 92)
+		local capCenter = Color3.fromRGB(158, 36, 70)
+
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 1.2, 0), Vector3.new(v * 2.1, v * 2.4, v * 2.1), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.4, 0), Vector3.new(v * 1.9, v * 2.2, v * 1.9), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.6, 0), Vector3.new(v * 7.6, v * 0.5, v * 7.6), gill, mush)
+			voxel(basePos, yaw, Vector3.new(0, v * 5.2, 0), Vector3.new(v * 8.6, v * 0.7, v * 8.6), capRim, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.8, 0), Vector3.new(v * 6.8, v * 0.6, v * 6.8), capMid, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.0, 0), Vector3.new(v * 3.2, v * 0.4, v * 3.2), capCenter, mush)
+		addRootFoliage(basePos, yaw, v * 1.5, mush, false)
+		return stemPart
+	elseif id == "SlipperyJack" then
+		local v = 0.28
+		local stem = Color3.fromRGB(242, 216, 114)
+		local ring = Color3.fromRGB(132, 98, 66)
+		local sponge = Color3.fromRGB(226, 206, 74)
+		local cap = Color3.fromRGB(178, 108, 32)
+		local capShine = Color3.fromRGB(214, 146, 58)
+		local capTop = Color3.fromRGB(146, 84, 22)
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 1.2, 0), Vector3.new(v * 2.4, v * 2.4, v * 2.4), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 2.7, 0), Vector3.new(v * 3.2, v * 0.5, v * 3.2), ring, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.8, 0), Vector3.new(v * 2.2, v * 1.8, v * 2.2), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.8, 0), Vector3.new(v * 7.4, v * 0.6, v * 7.4), sponge, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.5, 0), Vector3.new(v * 8.2, v * 0.9, v * 8.2), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.4, 0), Vector3.new(v * 6.6, v * 0.9, v * 6.6), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 7.2, 0), Vector3.new(v * 4.6, v * 0.8, v * 4.6), capTop, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 7.9, 0), Vector3.new(v * 2.6, v * 0.5, v * 2.6), capTop, mush)
+		voxel(basePos, yaw, Vector3.new(v * 1.6, v * 6.9, v * 1.6), Vector3.new(v * 1.6, v * 0.4, v * 1.6), capShine, mush)
+		addRootFoliage(basePos, yaw, v * 1.5, mush, true)
+		return stemPart
+	elseif id == "MossBolete" then
+		local v = 0.29
+		local stem = Color3.fromRGB(224, 192, 114)
+		local stemRed = Color3.fromRGB(186, 128, 86)
+		local sponge = Color3.fromRGB(178, 198, 58)
+		local cap = Color3.fromRGB(118, 104, 46)
+		local crack = Color3.fromRGB(196, 178, 118)
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 1.3, 0), Vector3.new(v * 2.5, v * 2.6, v * 2.5), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.4, 0), Vector3.new(v * 2.2, v * 1.8, v * 2.2), stemRed, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.5, 0), Vector3.new(v * 7.6, v * 0.6, v * 7.6), sponge, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.2, 0), Vector3.new(v * 8.4, v * 0.9, v * 8.4), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.1, 0), Vector3.new(v * 6.6, v * 0.9, v * 6.6), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.9, 0), Vector3.new(v * 4.2, v * 0.7, v * 4.2), cap, mush)
+		voxel(basePos, yaw, Vector3.new(v * 1.8, v * 6.5, 0), Vector3.new(v * 2.2, v * 0.3, v * 0.4), crack, mush)
+		voxel(basePos, yaw, Vector3.new(-v * 1.2, v * 6.5, v * 1.6), Vector3.new(v * 0.4, v * 0.3, v * 2.0), crack, mush)
+		addRootFoliage(basePos, yaw, v * 1.5, mush, false)
+		return stemPart
+	elseif id == "Parasol" then
+		local v = 0.28
+		local stem = Color3.fromRGB(216, 198, 172)
+		local scaleCol = Color3.fromRGB(132, 92, 58)
+		local capBase = Color3.fromRGB(234, 222, 202)
+		local gill = Color3.fromRGB(242, 236, 224)
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 1.0, 0), Vector3.new(v * 2.6, v * 2.0, v * 2.6), scaleCol, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.4, 0), Vector3.new(v * 1.5, v * 3.0, v * 1.5), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.2, 0), Vector3.new(v * 3.0, v * 0.5, v * 3.0), capBase, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.6, 0), Vector3.new(v * 2.6, v * 0.4, v * 2.6), scaleCol, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.8, 0), Vector3.new(v * 1.4, v * 2.2, v * 1.4), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 8.0, 0), Vector3.new(v * 9.6, v * 0.5, v * 9.6), gill, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 8.6, 0), Vector3.new(v * 10.6, v * 0.7, v * 10.6), capBase, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 9.3, 0), Vector3.new(v * 7.4, v * 0.6, v * 7.4), capBase, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 10.0, 0), Vector3.new(v * 3.2, v * 0.8, v * 3.2), scaleCol, mush)
+		for _, pos in {
+			Vector3.new(v * 3.4, v * 9.0, 0), Vector3.new(-v * 3.4, v * 9.0, 0),
+			Vector3.new(0, v * 9.0, v * 3.4), Vector3.new(0, v * 9.0, -v * 3.4),
+			Vector3.new(v * 2.4, v * 9.6, v * 2.4), Vector3.new(-v * 2.4, v * 9.6, -v * 2.4),
+			} do
+			voxel(basePos, yaw, pos, Vector3.new(v * 1.4, v * 0.35, v * 1.4), scaleCol, mush)
+		end
+		addRootFoliage(basePos, yaw, v * 1.6, mush, true)
+		return stemPart
+	elseif id == "HoneyFungus" then
+		local v = 0.24
+		local stem = Color3.fromRGB(224, 196, 148)
+		local stemDark = Color3.fromRGB(178, 142, 96)
+		local cap = Color3.fromRGB(212, 152, 62)
+		local capCenter = Color3.fromRGB(168, 108, 36)
+		local mainStem = voxel(basePos, yaw, Vector3.new(0, v * 2.2, 0), Vector3.new(v * 1.7, v * 4.4, v * 1.7), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.6, 0), Vector3.new(v * 2.4, v * 0.4, v * 2.4), stemDark, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.7, 0), Vector3.new(v * 5.4, v * 0.8, v * 5.4), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.5, 0), Vector3.new(v * 3.8, v * 0.7, v * 3.8), capCenter, mush)
+		voxel(basePos, yaw, Vector3.new(v * 2.8, v * 1.6, v * 1.2), Vector3.new(v * 1.5, v * 3.2, v * 1.5), stem, mush)
+		voxel(basePos, yaw, Vector3.new(v * 3.0, v * 3.5, v * 1.2), Vector3.new(v * 4.4, v * 0.7, v * 4.4), cap, mush)
+		voxel(basePos, yaw, Vector3.new(v * 3.0, v * 4.1, v * 1.2), Vector3.new(v * 2.8, v * 0.6, v * 2.8), capCenter, mush)
+		voxel(basePos, yaw, Vector3.new(-v * 2.6, v * 1.4, -v * 1.4), Vector3.new(v * 1.4, v * 2.8, v * 1.4), stemDark, mush)
+		voxel(basePos, yaw, Vector3.new(-v * 2.8, v * 3.0, -v * 1.4), Vector3.new(v * 4.0, v * 0.7, v * 4.0), cap, mush)
+		voxel(basePos, yaw, Vector3.new(-v * 1.2, v * 0.9, v * 2.5), Vector3.new(v * 1.2, v * 1.8, v * 1.2), stem, mush)
+		voxel(basePos, yaw, Vector3.new(-v * 1.2, v * 2.0, v * 2.5), Vector3.new(v * 3.0, v * 0.6, v * 3.0), capCenter, mush)
+		addRootFoliage(basePos, yaw, v * 1.8, mush, true)
+		return mainStem
+	elseif id == "SaffronCap" then
+		local v = 0.28
+		local stem = Color3.fromRGB(238, 146, 62)
+		local gill = Color3.fromRGB(244, 158, 54)
+		local cap = Color3.fromRGB(226, 102, 24)
+		local ring = Color3.fromRGB(184, 72, 14)
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 1.3, 0), Vector3.new(v * 2.4, v * 2.6, v * 2.4), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.4, 0), Vector3.new(v * 2.2, v * 1.8, v * 2.2), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.5, 0), Vector3.new(v * 7.8, v * 0.5, v * 7.8), gill, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.1, 0), Vector3.new(v * 8.8, v * 0.8, v * 8.8), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.8, 0), Vector3.new(v * 6.8, v * 0.6, v * 6.8), ring, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.2, 0), Vector3.new(v * 4.4, v * 0.5, v * 4.4), cap, mush)
+		addRootFoliage(basePos, yaw, v * 1.5, mush, false)
+		return stemPart
+	elseif id == "WoollyMilkcap" then
+		local v = 0.28
+		local stem = Color3.fromRGB(244, 214, 214)
+		local gill = Color3.fromRGB(248, 228, 226)
+		local cap = Color3.fromRGB(238, 152, 172)
+		local band = Color3.fromRGB(204, 106, 132)
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 1.2, 0), Vector3.new(v * 2.4, v * 2.4, v * 2.4), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.2, 0), Vector3.new(v * 2.2, v * 1.8, v * 2.2), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.3, 0), Vector3.new(v * 7.8, v * 0.5, v * 7.8), gill, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.9, 0), Vector3.new(v * 9.0, v * 0.8, v * 9.0), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.6, 0), Vector3.new(v * 7.0, v * 0.6, v * 7.0), band, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.0, 0), Vector3.new(v * 4.2, v * 0.5, v * 4.2), cap, mush)
+		addRootFoliage(basePos, yaw, v * 1.5, mush, true)
+		return stemPart
+	elseif id == "WhiteMilkcap" then
+		local v = 0.30
+		local stem = Color3.fromRGB(242, 238, 228)
+		local cap = Color3.fromRGB(252, 250, 245)
+		local funnel = Color3.fromRGB(224, 214, 192)
+		local leaf = Color3.fromRGB(168, 108, 42)
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 1.2, 0), Vector3.new(v * 3.0, v * 2.4, v * 3.0), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.1, 0), Vector3.new(v * 2.8, v * 1.6, v * 2.8), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.2, 0), Vector3.new(v * 8.4, v * 0.6, v * 8.4), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.9, 0), Vector3.new(v * 9.6, v * 0.9, v * 9.6), cap, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.4, 0), Vector3.new(v * 6.2, v * 0.4, v * 6.2), funnel, mush)
+		voxel(basePos, yaw, Vector3.new(v * 2.2, v * 5.5, -v * 1.8), Vector3.new(v * 2.2, v * 0.25, v * 1.6), leaf, mush)
+		addRootFoliage(basePos, yaw, v * 1.6, mush, true)
+		return stemPart
+	elseif id == "Porcini" then
+		local v = 0.32
+		local stemLight = Color3.fromRGB(248, 244, 232)
+		local stemMid = Color3.fromRGB(234, 224, 202)
+		local sponge = Color3.fromRGB(226, 218, 152)
+		local capBrown = Color3.fromRGB(122, 66, 32)
+		local capDark = Color3.fromRGB(88, 46, 20)
+		local capShine = Color3.fromRGB(154, 88, 46)
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 0.9, 0), Vector3.new(v * 3.6, v * 1.8, v * 3.6), stemMid, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 2.4, 0), Vector3.new(v * 4.4, v * 1.6, v * 4.4), stemLight, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 3.8, 0), Vector3.new(v * 3.6, v * 1.4, v * 3.6), stemMid, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.8, 0), Vector3.new(v * 8.4, v * 0.7, v * 8.4), sponge, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 5.6, 0), Vector3.new(v * 9.4, v * 1.0, v * 9.4), capDark, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.6, 0), Vector3.new(v * 8.0, v * 1.0, v * 8.0), capBrown, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 7.5, 0), Vector3.new(v * 6.0, v * 0.9, v * 6.0), capBrown, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 8.3, 0), Vector3.new(v * 3.6, v * 0.7, v * 3.6), capDark, mush)
+		voxel(basePos, yaw, Vector3.new(v * 1.8, v * 7.1, v * 1.8), Vector3.new(v * 2.0, v * 0.4, v * 2.0), capShine, mush)
+		addRootFoliage(basePos, yaw, v * 1.7, mush, true)
+		return stemPart
+	else
+		-- СМОРЧОК (RARE)
+		local v = 0.30
+		local stem = Color3.fromRGB(240, 228, 202)
+		local stemShade = Color3.fromRGB(216, 200, 170)
+		local capBase = Color3.fromRGB(142, 102, 58)
+		local ridge = Color3.fromRGB(78, 52, 26)
+		local pit = Color3.fromRGB(172, 130, 80)
+		local stemPart = voxel(basePos, yaw, Vector3.new(0, v * 1.1, 0), Vector3.new(v * 2.8, v * 2.2, v * 2.8), stemShade, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 2.9, 0), Vector3.new(v * 2.4, v * 1.6, v * 2.4), stem, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 4.4, 0), Vector3.new(v * 5.6, v * 1.6, v * 5.6), capBase, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 6.0, 0), Vector3.new(v * 5.0, v * 1.6, v * 5.0), ridge, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 7.5, 0), Vector3.new(v * 4.0, v * 1.4, v * 4.0), capBase, mush)
+		voxel(basePos, yaw, Vector3.new(0, v * 8.8, 0), Vector3.new(v * 2.6, v * 1.2, v * 2.6), ridge, mush)
+		for _, cell in {
+			Vector3.new(v * 2.9, v * 4.6, v * 1.2), Vector3.new(-v * 2.9, v * 4.8, -v * 1.0),
+			Vector3.new(v * 1.0, v * 5.8, v * 2.6), Vector3.new(-v * 1.2, v * 6.2, -v * 2.6),
+			Vector3.new(v * 2.1, v * 7.4, -v * 0.8), Vector3.new(-v * 2.1, v * 7.6, v * 0.8),
+			} do
+			voxel(basePos, yaw, cell, Vector3.new(v * 1.1, v * 1.1, v * 1.1), pit, mush)
+		end
+		addRootFoliage(basePos, yaw, v * 1.6, mush, true)
+		return stemPart
+	end
+end
+local busySpots = {}
+local MAX_ACTIVE_MUSHROOMS = 52
+local RESPAWN_TIME = 10
+local function spawnOneMushroom()
+	local availableSpots = {}
+	for _, spot in spotsFolder:GetChildren() do
+		if spot:IsA("BasePart") and not busySpots[spot] then
+			table.insert(availableSpots, spot)
+		end
+	end
+	if #availableSpots == 0 then return end
+	local chosenSpot = availableSpots[math.random(1, #availableSpots)]
+	busySpots[chosenSpot] = true
+	local basePos = chosenSpot.Position
+	local mush = Instance.new("Model")
+	mush.Name = "ActiveMushroom"
+	mush.Parent = world
+	local chosen = pickRandomMushroom()
+	local stemPart = buildMushroomModel(chosen.Id, basePos, mush)
+	mush:SetAttribute("MushroomId", chosen.Id)
+	mush:SetAttribute("NameEN", chosen.NameEN)
+	mush:SetAttribute("NameRU", chosen.NameRU)
+	mush:SetAttribute("Rarity", chosen.Rarity)
+	mush:SetAttribute("Price", chosen.Price)
+	mush:SetAttribute("BaseXP", chosen.BaseXP)
+	local xpSign = chosen.BaseXP >= 0 and "+" or ""
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = "Harvest"
+	prompt.ObjectText = string.format("%s (%s%d XP)", chosen.NameEN, xpSign, chosen.BaseXP)
+	prompt.HoldDuration = 0.6
+	prompt.RequiresLineOfSight = false
+	prompt.MaxActivationDistance = 9
+	prompt.Parent = stemPart
+	local collected = false
+	prompt.Triggered:Connect(function(player)
+		if collected then return end
+		local addFn = _G.AddMushroomToInventory
+		if type(addFn) == "function" then
+			local added = addFn(player, chosen.Id, 1)
+			if not added then
+				return
+			end
+		end
+		collected = true
+		local xpStat = player:FindFirstChild("XP")
+		if xpStat then
+			xpStat.Value = math.max(0, xpStat.Value + chosen.BaseXP)
+		end
+		prompt.Enabled = false
+		for _, part in mush:GetChildren() do
+			if part:IsA("BasePart") then part.Transparency = 1 end
+		end
+		task.delay(0.4, function()
+			mush:Destroy()
+		end)
+		task.delay(RESPAWN_TIME, function()
+			busySpots[chosenSpot] = nil
+			spawnOneMushroom()
+		end)
+	end)
+end
+for i = 1, MAX_ACTIVE_MUSHROOMS do
+	spawnOneMushroom()
+end
+print("Запущено 52 детализированных воксельных гриба!")
+
+--- PATH: ServerScriptService.InventorySystem (Script) ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local inventoryFolder = ReplicatedStorage:FindFirstChild("InventoryEvents")
+if not inventoryFolder then
+	inventoryFolder = Instance.new("Folder")
+	inventoryFolder.Name = "InventoryEvents"
+	inventoryFolder.Parent = ReplicatedStorage
+end
+
+local notifyEvent = inventoryFolder:FindFirstChild("InventoryNotify")
+if not notifyEvent then
+	notifyEvent = Instance.new("RemoteEvent")
+	notifyEvent.Name = "InventoryNotify"
+	notifyEvent.Parent = inventoryFolder
+end
+
+-- Все 12 видов грибов с точными ценами
+local MUSHROOM_TYPES = {
+	DeathCap      = { DisplayName = "Death Cap",        Price = 0,  Rarity = "Common" },
+	FlyAgaric     = { DisplayName = "Fly Agaric",       Price = 3,  Rarity = "Common" },
+	Russula       = { DisplayName = "Russula",          Price = 5,  Rarity = "Common" },
+	SlipperyJack  = { DisplayName = "Slippery Jack",    Price = 9,  Rarity = "Common" },
+	MossBolete    = { DisplayName = "Moss Bolete",      Price = 10, Rarity = "Common" },
+	Parasol       = { DisplayName = "Parasol",          Price = 12, Rarity = "Common" },
+	HoneyFungus   = { DisplayName = "Honey Fungus",     Price = 14, Rarity = "Common" },
+	SaffronCap    = { DisplayName = "Saffron Milk Cap", Price = 18, Rarity = "Uncommon" },
+	WoollyMilkcap = { DisplayName = "Woolly Milkcap",   Price = 20, Rarity = "Uncommon" },
+	WhiteMilkcap  = { DisplayName = "White Milkcap",    Price = 25, Rarity = "Uncommon" },
+	Porcini       = { DisplayName = "Porcini",          Price = 28, Rarity = "Uncommon" },
+	Morel         = { DisplayName = "Morel",            Price = 35, Rarity = "Rare" },
+}
+
+local DEFAULT_CAPACITY = 15
+
+local function setupInventory(player)
+	local inv = Instance.new("Folder")
+	inv.Name = "MushroomInventory"
+	inv.Parent = player
+
+	local maxCap = Instance.new("IntValue")
+	maxCap.Name = "BackpackCapacity"
+	maxCap.Value = DEFAULT_CAPACITY
+	maxCap.Parent = player
+
+	local function updateTotal()
+		local leaderstats = player:FindFirstChild("leaderstats")
+		local totalStat = leaderstats and leaderstats:FindFirstChild("Грибы")
+		if not totalStat then return end
+
+		local sum = 0
+		for _, child in inv:GetChildren() do
+			if child:IsA("IntValue") then
+				sum += child.Value
+			end
+		end
+		totalStat.Value = sum
+	end
+
+	for id, _ in MUSHROOM_TYPES do
+		local itemVal = Instance.new("IntValue")
+		itemVal.Name = id
+		itemVal.Value = 0
+		itemVal.Parent = inv
+		itemVal.Changed:Connect(updateTotal)
+	end
+
+	inv.ChildAdded:Connect(function(child)
+		if child:IsA("IntValue") then
+			child.Changed:Connect(updateTotal)
+			updateTotal()
+		end
+	end)
+end
+
+Players.PlayerAdded:Connect(setupInventory)
+for _, p in Players:GetPlayers() do
+	if not p:FindFirstChild("MushroomInventory") then
+		setupInventory(p)
+	end
+end
+
+_G.AddMushroomToInventory = function(player, mushroomId, amount)
+	amount = amount or 1
+	local inv = player:FindFirstChild("MushroomInventory")
+	local maxCap = player:FindFirstChild("BackpackCapacity")
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local totalStat = leaderstats and leaderstats:FindFirstChild("Грибы")
+
+	if not inv or not maxCap or not totalStat then return false end
+
+	if totalStat.Value + amount > maxCap.Value then
+		notifyEvent:FireClient(player, "Backpack is full! (" .. totalStat.Value .. "/" .. maxCap.Value .. ")", Color3.fromRGB(235, 95, 85))
+		return false
+	end
+
+	local item = inv:FindFirstChild(mushroomId)
+	if not item then
+		item = Instance.new("IntValue")
+		item.Name = mushroomId
+		item.Value = 0
+		item.Parent = inv
+	end
+
+	item.Value += amount
+	local info = MUSHROOM_TYPES[mushroomId]
+	local title = info and info.DisplayName or mushroomId
+	local toastColor = (mushroomId == "DeathCap") and Color3.fromRGB(185, 210, 120) or Color3.fromRGB(165, 235, 130)
+	notifyEvent:FireClient(player, "+" .. amount .. " " .. title, toastColor)
+	return true
+end
+
+
+--- PATH: ServerScriptService.MushroomSellerServer (Script) ---
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local sellNotifyEvent = ReplicatedStorage:FindFirstChild("SellNotifyEvent")
+if not sellNotifyEvent then
+	sellNotifyEvent = Instance.new("RemoteEvent")
+	sellNotifyEvent.Name = "SellNotifyEvent"
+	sellNotifyEvent.Parent = ReplicatedStorage
+end
+
+local npc = Workspace:WaitForChild("MushroomBuyer", 15)
+if not npc then
+	warn("[MushroomSeller] Модель 'MushroomBuyer' не найдена в Workspace!")
+	return
+end
+
+local rootPart = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart")
+if not rootPart then return end
+
+-- Точные цены для всех 12 видов грибов (поганка = 0 монет)
+local PRICES = {
+	DeathCap      = 0,
+	FlyAgaric     = 3,
+	Russula       = 5,
+	SlipperyJack  = 9,
+	MossBolete    = 10,
+	Parasol       = 12,
+	HoneyFungus   = 14,
+	SaffronCap    = 18,
+	WoollyMilkcap = 20,
+	WhiteMilkcap  = 25,
+	Porcini       = 28,
+	Morel         = 35,
+}
+
+local head = npc:FindFirstChild("Head") or rootPart
+local billboard = Instance.new("BillboardGui")
+billboard.Name = "BuyerNameTag"
+billboard.Size = UDim2.fromOffset(230, 52)
+billboard.StudsOffset = Vector3.new(0, 2.8, 0)
+billboard.AlwaysOnTop = false
+billboard.MaxDistance = 35
+billboard.Parent = head
+
+local nameLabel = Instance.new("TextLabel")
+nameLabel.Name = "Title"
+nameLabel.Size = UDim2.fromScale(1, 0.55)
+nameLabel.BackgroundTransparency = 1
+nameLabel.Text = "MUSHROOM BUYER"
+nameLabel.TextColor3 = Color3.fromRGB(255, 225, 140)
+nameLabel.TextScaled = true
+nameLabel.Font = Enum.Font.GothamBlack
+nameLabel.Parent = billboard
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(35, 25, 18)
+stroke.Thickness = 2
+stroke.Parent = nameLabel
+
+local subLabel = Instance.new("TextLabel")
+subLabel.Name = "Subtitle"
+subLabel.Position = UDim2.fromScale(0, 0.55)
+subLabel.Size = UDim2.fromScale(1, 0.45)
+subLabel.BackgroundTransparency = 1
+subLabel.Text = "[ Sell Your Harvest ]"
+subLabel.TextColor3 = Color3.fromRGB(230, 230, 230)
+subLabel.TextScaled = true
+subLabel.Font = Enum.Font.GothamBold
+subLabel.Parent = billboard
+
+local prompt = Instance.new("ProximityPrompt")
+prompt.Name = "BuyerPrompt"
+prompt.ObjectText = "Mushroom Buyer"
+prompt.ActionText = "Sell Basket"
+prompt.KeyboardKeyCode = Enum.KeyCode.E
+prompt.HoldDuration = 0.4
+prompt.MaxActivationDistance = 10
+prompt.RequiresLineOfSight = false
+prompt.Parent = rootPart
+
+local coinSound = Instance.new("Sound")
+coinSound.SoundId = "rbxassetid://131323304"
+coinSound.Volume = 0.6
+coinSound.Parent = rootPart
+
+prompt.Triggered:Connect(function(player)
+	local inv = player:FindFirstChild("MushroomInventory")
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local coins = leaderstats and leaderstats:FindFirstChild("Монеты")
+	if not inv or not coins then return end
+
+	local totalCount = 0
+	local totalEarned = 0
+
+	for _, item in inv:GetChildren() do
+		if item:IsA("IntValue") and item.Value > 0 then
+			local price = PRICES[item.Name]
+			if price == nil then price = 3 end
+			totalCount += item.Value
+			totalEarned += item.Value * price
+			item.Value = 0
+		end
+	end
+
+	local isRU = (player:GetAttribute("Language") == "RU")
+
+	if totalCount <= 0 then
+		local msg = isRU and "Корзина пуста!" or "Your basket is empty!"
+		sellNotifyEvent:FireClient(player, false, msg)
+		return
+	end
+
+	coins.Value += totalEarned
+	if totalEarned > 0 then
+		coinSound:Play()
+	end
+
+	local msg = isRU
+		and string.format("+%d монет (продано: %d шт.)", totalEarned, totalCount)
+		or string.format("+%d Coins (%d sold)", totalEarned, totalCount)
+
+	sellNotifyEvent:FireClient(player, true, msg)
+end)
+
+
+--- PATH: ServerScriptService.LocationManager (Script) ---
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local tpEvent = ReplicatedStorage:FindFirstChild("PortalTeleportEvent")
+if not tpEvent then
+	tpEvent = Instance.new("RemoteEvent")
+	tpEvent.Name = "PortalTeleportEvent"
+	tpEvent.Parent = ReplicatedStorage
+end
+
+local sunsetSpawn = Workspace:FindFirstChild("Spawn_SunsetWoods", true)
+if not sunsetSpawn then
+	local start = os.clock()
+	repeat
+		task.wait(0.2)
+		sunsetSpawn = Workspace:FindFirstChild("Spawn_SunsetWoods", true)
+	until sunsetSpawn or (os.clock() - start > 5)
+end
+
+local SUNSET_POS = sunsetSpawn and sunsetSpawn.Position or nil
+
+tpEvent.OnServerEvent:Connect(function(player, locationId)
+	if locationId ~= "SunsetWoods" then return end
+	if not SUNSET_POS then
+		tpEvent:FireClient(player, "Finish")
+		return
+	end
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then
+		tpEvent:FireClient(player, "Finish")
+		return
+	end
+
+	-- Фиксируем игрока, чтобы физика не дёргалась во время загрузки
+	root.Anchored = true
+
+	-- Ждём полной загрузки чанка вокруг точки (таймаут 5 сек)
+	pcall(function()
+		player:RequestStreamAroundAsync(SUNSET_POS, 5)
+	end)
+
+	char:PivotTo(CFrame.new(SUNSET_POS + Vector3.new(0, 4, 0)))
+
+	-- Даём клиенту 0.8 сек спокойно дорисовать воксели под чёрным экраном
+	task.wait(0.8)
+
+	root.Anchored = false
+	tpEvent:FireClient(player, "Finish")
+end)
+
+
+--- PATH: ServerScriptService.LobbyReturnServer (Script) ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local returnEvent = ReplicatedStorage:FindFirstChild("ReturnToLobbyEvent")
+if not returnEvent then
+	returnEvent = Instance.new("RemoteEvent")
+	returnEvent.Name = "ReturnToLobbyEvent"
+	returnEvent.Parent = ReplicatedStorage
+end
+
+local cooldowns = {}
+
+local function getLobbySpawn()
+	local lobby = workspace:FindFirstChild("Floating Lobby")
+	if lobby then
+		local spawnLoc = lobby:FindFirstChildWhichIsA("SpawnLocation", true)
+		if spawnLoc then
+			return spawnLoc
+		end
+	end
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("SpawnLocation") and obj.Enabled then
+			return obj
+		end
+	end
+	return nil
+end
+
+returnEvent.OnServerEvent:Connect(function(player)
+	local now = tick()
+	if cooldowns[player] and now - cooldowns[player] < 3 then
+		return
+	end
+	cooldowns[player] = now
+
+	local character = player.Character
+	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+	if not rootPart or not humanoid or humanoid.Health <= 0 then
+		return
+	end
+
+	local lobbySpawn = getLobbySpawn()
+	if not lobbySpawn then
+		warn("[LobbyReturnServer] SpawnLocation в Floating Lobby не найден!")
+		return
+	end
+
+	-- Подгружаем область лобби при включенном StreamingEnabled
+	if workspace.StreamingEnabled then
+		pcall(function()
+			player:RequestStreamAroundAsync(lobbySpawn.Position)
+		end)
+	end
+
+	-- Сбрасываем инерцию и ставим персонажа ровно над спавном
+	rootPart.AssemblyLinearVelocity = Vector3.zero
+	rootPart.AssemblyAngularVelocity = Vector3.zero
+	character:PivotTo(lobbySpawn.CFrame * CFrame.new(0, 3.5, 0))
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	cooldowns[player] = nil
+end)
+
+
+
+--- PATH: ServerScriptService.PlayerDataStore (Script) ---
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local RunService = game:GetService("RunService")
+
+local playerDataStore = DataStoreService:GetDataStore("MushroomHunter_Save_v2")
+
+local MUSHROOM_IDS = {
+	"DeathCap",
+	"FlyAgaric",
+	"Russula",
+	"SlipperyJack",
+	"MossBolete",
+	"Parasol",
+	"HoneyFungus",
+	"SaffronCap",
+	"WoollyMilkcap",
+	"WhiteMilkcap",
+	"Porcini",
+	"Morel",
+}
+
+local loadedPlayers = {}
+
+local function savePlayerData(player)
+	if not loadedPlayers[player.UserId] then
+		return
+	end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local mushroomInv = player:FindFirstChild("MushroomInventory")
+	local ownedItems = player:FindFirstChild("OwnedItems")
+	local xpVal = player:FindFirstChild("XP")
+	local capVal = player:FindFirstChild("BackpackCapacity")
+
+	if not leaderstats or not mushroomInv then
+		return
+	end
+
+	local mushroomsData = {}
+	for _, id in ipairs(MUSHROOM_IDS) do
+		local valObj = mushroomInv:FindFirstChild(id)
+		mushroomsData[id] = valObj and valObj.Value or 0
+	end
+
+	local itemsData = {}
+	if ownedItems then
+		for _, itemObj in ipairs(ownedItems:GetChildren()) do
+			if itemObj:IsA("IntValue") or itemObj:IsA("NumberValue") then
+				itemsData[itemObj.Name] = itemObj.Value
+			elseif itemObj:IsA("BoolValue") then
+				itemsData[itemObj.Name] = itemObj.Value and 1 or 0
+			end
+		end
+	end
+
+	local boostEnd = player:GetAttribute("ExpBoostEndTime") or 0
+	local remainingBoost = math.max(0, boostEnd - os.time())
+
+	local dataToSave = {
+		Coins = leaderstats:FindFirstChild("Монеты") and leaderstats["Монеты"].Value or 0,
+		Level = leaderstats:FindFirstChild("Уровень") and leaderstats["Уровень"].Value or 1,
+		XP = xpVal and xpVal.Value or 0,
+		BackpackCapacity = capVal and capVal.Value or 15,
+		Mushrooms = mushroomsData,
+		OwnedItems = itemsData,
+		EquippedHand = player:GetAttribute("EquippedHand") or "",
+		EquippedFeet = player:GetAttribute("EquippedFeet") or "",
+		RemainingBoostSeconds = remainingBoost,
+	}
+
+	local key = "Player_" .. tostring(player.UserId)
+	for attempt = 1, 3 do
+		local ok, err = pcall(function()
+			playerDataStore:SetAsync(key, dataToSave)
+		end)
+		if ok then
+			break
+		else
+			warn("[PlayerDataStore] Save attempt " .. attempt .. " failed:", err)
+			task.wait(1)
+		end
+	end
+end
+
+local function loadPlayerData(player)
+	local leaderstats = player:WaitForChild("leaderstats", 15)
+	local mushroomInv = player:WaitForChild("MushroomInventory", 15)
+	local ownedItems = player:WaitForChild("OwnedItems", 15)
+	local xpVal = player:WaitForChild("XP", 15)
+	local capVal = player:WaitForChild("BackpackCapacity", 15)
+
+	if not leaderstats or not mushroomInv then
+		return
+	end
+
+	local key = "Player_" .. tostring(player.UserId)
+	local ok, savedData = pcall(function()
+		return playerDataStore:GetAsync(key)
+	end)
+
+	if ok and type(savedData) == "table" then
+		if leaderstats:FindFirstChild("Монеты") then
+			leaderstats["Монеты"].Value = savedData.Coins or 0
+		end
+		if leaderstats:FindFirstChild("Уровень") then
+			leaderstats["Уровень"].Value = math.max(1, savedData.Level or 1)
+		end
+		if xpVal then
+			xpVal.Value = savedData.XP or 0
+		end
+		if capVal then
+			capVal.Value = math.max(15, savedData.BackpackCapacity or 15)
+		end
+
+		local totalMushrooms = 0
+		if type(savedData.Mushrooms) == "table" then
+			for _, id in ipairs(MUSHROOM_IDS) do
+				local valObj = mushroomInv:FindFirstChild(id)
+				if valObj then
+					local count = savedData.Mushrooms[id] or 0
+					valObj.Value = count
+					totalMushrooms += count
+				end
+			end
+		end
+
+		if leaderstats:FindFirstChild("Грибы") then
+			leaderstats["Грибы"].Value = totalMushrooms
+		end
+
+		if ownedItems and type(savedData.OwnedItems) == "table" then
+			for itemName, count in pairs(savedData.OwnedItems) do
+				if count > 0 then
+					local existing = ownedItems:FindFirstChild(itemName)
+					if existing then
+						if existing:IsA("BoolValue") then
+							existing.Value = true
+						else
+							existing.Value = count
+						end
+					else
+						local newVal = Instance.new("IntValue")
+						newVal.Name = itemName
+						newVal.Value = count
+						newVal.Parent = ownedItems
+					end
+				end
+			end
+		end
+
+		if savedData.EquippedHand and savedData.EquippedHand ~= "" then
+			player:SetAttribute("EquippedHand", savedData.EquippedHand)
+		end
+		if savedData.EquippedFeet and savedData.EquippedFeet ~= "" then
+			player:SetAttribute("EquippedFeet", savedData.EquippedFeet)
+		end
+
+		if savedData.RemainingBoostSeconds and savedData.RemainingBoostSeconds > 0 then
+			player:SetAttribute("ExpBoostEndTime", os.time() + savedData.RemainingBoostSeconds)
+		end
+	end
+
+	loadedPlayers[player.UserId] = true
+end
+
+Players.PlayerAdded:Connect(function(player)
+	task.spawn(loadPlayerData, player)
+end)
+
+for _, player in ipairs(Players:GetPlayers()) do
+	task.spawn(loadPlayerData, player)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	savePlayerData(player)
+	loadedPlayers[player.UserId] = nil
+end)
+
+game:BindToClose(function()
+	if RunService:IsStudio() then
+		task.wait(1)
+		return
+	end
+	for _, player in ipairs(Players:GetPlayers()) do
+		task.spawn(savePlayerData, player)
+	end
+	task.wait(2.5)
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(90)
+		for _, player in ipairs(Players:GetPlayers()) do
+			task.spawn(savePlayerData, player)
+		end
+	end
+end)
+
+
+--- PATH: ServerScriptService.ItemInventoryServer (Script) ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local itemEvents = ReplicatedStorage:FindFirstChild("ItemInventoryEvents")
+if not itemEvents then
+	itemEvents = Instance.new("Folder")
+	itemEvents.Name = "ItemInventoryEvents"
+	itemEvents.Parent = ReplicatedStorage
+end
+
+local equipEvent = itemEvents:FindFirstChild("EquipItemEvent")
+if not equipEvent then
+	equipEvent = Instance.new("RemoteEvent")
+	equipEvent.Name = "EquipItemEvent"
+	equipEvent.Parent = itemEvents
+end
+
+local ITEM_CATALOG = {
+	StarterLantern = {
+		Category = "Accessory",
+		Slot = "Hand",
+		Consumable = false,
+		WalkSpeedBonus = 0,
+	},
+	ForestSkewer = {
+		Category = "Food",
+		Consumable = true,
+		BuffDuration = 600, -- 10 минут баффа +20% EXP
+	},
+	FriedDeathCap = {
+		Category = "Food",
+		Consumable = true,
+		BuffDuration = 0, -- Ничего не даёт
+	},
+	ForestBoots = {
+		Category = "Gear",
+		Slot = "Feet",
+		Consumable = false,
+		WalkSpeedBonus = 3,
+	},
+	GoldenBasket = {
+		Category = "Cosmetic",
+		Slot = "Hand",
+		Consumable = false,
+		WalkSpeedBonus = 0,
+	},
+}
+
+_G.GrantPlayerItem = function(player, itemId, amount)
+	local meta = ITEM_CATALOG[itemId]
+	if not player or not meta then return false end
+	local ownedFolder = player:FindFirstChild("OwnedItems")
+	if not ownedFolder then return false end
+
+	local addCount = math.max(1, math.floor(amount or 1))
+	local existing = ownedFolder:FindFirstChild(itemId)
+
+	if meta.Consumable then
+		if existing and existing:IsA("IntValue") then
+			existing.Value += addCount
+		else
+			if existing then existing:Destroy() end
+			local countVal = Instance.new("IntValue")
+			countVal.Name = itemId
+			countVal.Value = addCount
+			countVal.Parent = ownedFolder
+		end
+	else
+		if not existing then
+			local tag = Instance.new("BoolValue")
+			tag.Name = itemId
+			tag.Value = true
+			tag.Parent = ownedFolder
+		end
+	end
+
+	return true
+end
+
+_G.HasPlayerItem = function(player, itemId)
+	local ownedFolder = player and player:FindFirstChild("OwnedItems")
+	local obj = ownedFolder and ownedFolder:FindFirstChild(itemId)
+	if not obj then return false end
+	if obj:IsA("IntValue") then
+		return obj.Value > 0
+	end
+	return true
+end
+
+local function removeLanternTool(player)
+	if player.Character then
+		local existing = player.Character:FindFirstChild("HunterLanternTool")
+		if existing then existing:Destroy() end
+	end
+	local backpack = player:FindFirstChild("Backpack")
+	if backpack then
+		local inBag = backpack:FindFirstChild("HunterLanternTool")
+		if inBag then inBag:Destroy() end
+	end
+end
+
+local function equipLanternTool(player, character)
+	if character:FindFirstChild("HunterLanternTool") then return end
+	removeLanternTool(player)
+
+	local humanoid = character:FindFirstChildWhichIsA("Humanoid")
+	local rootPart = character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not rootPart then return end
+
+	local tool = Instance.new("Tool")
+	tool.Name = "HunterLanternTool"
+	tool.CanBeDropped = false
+	tool.RequiresHandle = true
+
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Size = Vector3.new(0.2, 0.2, 0.2)
+	handle.Transparency = 1
+	handle.CanCollide = false
+	handle.CanQuery = false
+	handle.CanTouch = false
+	handle.Massless = true
+	handle.CFrame = rootPart.CFrame
+	handle.Parent = tool
+
+	tool.Grip = CFrame.new(0, 0, -0.1)
+
+	local function makePart(name, size, color, material, relCFrame)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Size = size
+		p.Color = color
+		p.Material = material
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.Massless = true
+		p.CFrame = handle.CFrame * relCFrame
+		p.Parent = tool
+
+		local weld = Instance.new("WeldConstraint")
+		weld.Part0 = handle
+		weld.Part1 = p
+		weld.Parent = p
+		return p
+	end
+
+	local metalColor = Color3.fromRGB(36, 38, 44)
+	local glowColor = Color3.fromRGB(240, 185, 95)
+
+	makePart("HandleTop", Vector3.new(0.12, 0.12, 0.5), metalColor, Enum.Material.Metal, CFrame.new(0, 0, 0))
+	makePart("HandleFront", Vector3.new(0.12, 0.35, 0.12), metalColor, Enum.Material.Metal, CFrame.new(0, -0.18, -0.2))
+	makePart("HandleBack", Vector3.new(0.12, 0.35, 0.12), metalColor, Enum.Material.Metal, CFrame.new(0, -0.18, 0.2))
+
+	makePart("CapTop", Vector3.new(0.45, 0.16, 0.45), metalColor, Enum.Material.SmoothPlastic, CFrame.new(0, -0.38, 0))
+	makePart("CapRoof", Vector3.new(0.75, 0.18, 0.75), metalColor, Enum.Material.SmoothPlastic, CFrame.new(0, -0.52, 0))
+
+	local bulb = makePart("Bulb", Vector3.new(0.52, 0.62, 0.52), glowColor, Enum.Material.Neon, CFrame.new(0, -0.9, 0))
+
+	local strutOffsets = {
+		Vector3.new(0.26, -0.9, 0.26),
+		Vector3.new(-0.26, -0.9, 0.26),
+		Vector3.new(0.26, -0.9, -0.26),
+		Vector3.new(-0.26, -0.9, -0.26),
+	}
+	for i, pos in ipairs(strutOffsets) do
+		makePart("Strut" .. i, Vector3.new(0.1, 0.64, 0.1), metalColor, Enum.Material.SmoothPlastic, CFrame.new(pos))
+	end
+
+	makePart("Base", Vector3.new(0.68, 0.16, 0.68), metalColor, Enum.Material.SmoothPlastic, CFrame.new(0, -1.26, 0))
+
+	local light = Instance.new("PointLight")
+	light.Name = "LanternGlow"
+	light.Color = Color3.fromRGB(255, 195, 100)
+	light.Brightness = 1.1
+	light.Range = 15
+	light.Shadows = true
+	light.Parent = bulb
+
+	tool.Unequipped:Connect(function()
+		if player:GetAttribute("EquippedHand") == "StarterLantern" then
+			player:SetAttribute("EquippedHand", "")
+		end
+		if player:GetAttribute("EquippedItem") == "StarterLantern" then
+			player:SetAttribute("EquippedItem", player:GetAttribute("EquippedFeet") or "")
+		end
+		task.defer(function()
+			if tool and tool.Parent then
+				tool:Destroy()
+			end
+		end)
+	end)
+
+	tool.Parent = player:WaitForChild("Backpack")
+	humanoid:EquipTool(tool)
+end
+
+local function applyEquippedEffects(player, character)
+	if not character then return end
+	local humanoid = character:FindFirstChildWhichIsA("Humanoid")
+	if not humanoid then return end
+
+	local equippedHand = player:GetAttribute("EquippedHand") or ""
+	local equippedFeet = player:GetAttribute("EquippedFeet") or ""
+
+	local handMeta = ITEM_CATALOG[equippedHand]
+	local feetMeta = ITEM_CATALOG[equippedFeet]
+	local bonus = ((handMeta and handMeta.WalkSpeedBonus) or 0) + ((feetMeta and feetMeta.WalkSpeedBonus) or 0)
+
+	character:SetAttribute("ItemSpeedBonus", bonus)
+	if bonus > 0 and humanoid.WalkSpeed < 11 + bonus then
+		humanoid.WalkSpeed = 11 + bonus
+	elseif bonus == 0 and humanoid.WalkSpeed > 11 and humanoid.WalkSpeed <= 15 then
+		humanoid.WalkSpeed = 11
+	end
+
+	if equippedHand == "StarterLantern" then
+		equipLanternTool(player, character)
+	else
+		removeLanternTool(player)
+	end
+end
+
+local function setupPlayer(player)
+	local ownedFolder = player:FindFirstChild("OwnedItems")
+	if not ownedFolder then
+		ownedFolder = Instance.new("Folder")
+		ownedFolder.Name = "OwnedItems"
+		ownedFolder.Parent = player
+	end
+
+	if player:GetAttribute("EquippedHand") == nil then
+		player:SetAttribute("EquippedHand", "")
+	end
+	if player:GetAttribute("EquippedFeet") == nil then
+		player:SetAttribute("EquippedFeet", "")
+	end
+	if player:GetAttribute("EquippedItem") == nil then
+		player:SetAttribute("EquippedItem", "")
+	end
+
+	local legacy = player:GetAttribute("EquippedItem") or ""
+	if legacy ~= "" and ITEM_CATALOG[legacy] then
+		if ITEM_CATALOG[legacy].Slot == "Feet" and player:GetAttribute("EquippedFeet") == "" then
+			player:SetAttribute("EquippedFeet", legacy)
+		elseif ITEM_CATALOG[legacy].Slot == "Hand" and player:GetAttribute("EquippedHand") == "" then
+			player:SetAttribute("EquippedHand", legacy)
+		end
+	end
+
+	_G.GrantPlayerItem(player, "StarterLantern", 1)
+
+	player.CharacterAdded:Connect(function(char)
+		task.wait(0.25)
+		applyEquippedEffects(player, char)
+	end)
+
+	if player.Character then
+		applyEquippedEffects(player, player.Character)
+	end
+end
+
+Players.PlayerAdded:Connect(setupPlayer)
+for _, p in ipairs(Players:GetPlayers()) do
+	setupPlayer(p)
+end
+
+equipEvent.OnServerEvent:Connect(function(player, itemId)
+	if type(itemId) ~= "string" then return end
+	local meta = ITEM_CATALOG[itemId]
+	if not meta or not _G.HasPlayerItem(player, itemId) then return end
+
+	if meta.Consumable then
+		local ownedFolder = player:FindFirstChild("OwnedItems")
+		local countVal = ownedFolder and ownedFolder:FindFirstChild(itemId)
+		if countVal and countVal:IsA("IntValue") and countVal.Value > 0 then
+			countVal.Value -= 1
+			if countVal.Value <= 0 then
+				countVal:Destroy()
+			end
+
+			if (meta.BuffDuration or 0) > 0 then
+				local now = os.time()
+				local currentEnd = player:GetAttribute("ExpBoostEndTime") or 0
+				local newEnd = math.max(now, currentEnd) + meta.BuffDuration
+				player:SetAttribute("ExpBoostEndTime", newEnd)
+				player:SetAttribute("ExpBoostRemaining", newEnd - now)
+			end
+		end
+		return
+	end
+
+	local attrName = (meta.Slot == "Feet") and "EquippedFeet" or "EquippedHand"
+	local currentInSlot = player:GetAttribute(attrName) or ""
+
+	if currentInSlot == itemId then
+		player:SetAttribute(attrName, "")
+	else
+		player:SetAttribute(attrName, itemId)
+	end
+
+	local handNow = player:GetAttribute("EquippedHand") or ""
+	local feetNow = player:GetAttribute("EquippedFeet") or ""
+	player:SetAttribute("EquippedItem", handNow ~= "" and handNow or feetNow)
+
+	applyEquippedEffects(player, player.Character)
+end)
+
+
+--- PATH: ServerScriptService.CampfireCookingServer (Script) ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local cookingEvents = ReplicatedStorage:FindFirstChild("CampfireCookingEvents")
+if not cookingEvents then
+	cookingEvents = Instance.new("Folder")
+	cookingEvents.Name = "CampfireCookingEvents"
+	cookingEvents.Parent = ReplicatedStorage
+end
+
+local openMenuEvent = cookingEvents:FindFirstChild("OpenCookingMenu")
+if not openMenuEvent then
+	openMenuEvent = Instance.new("RemoteEvent")
+	openMenuEvent.Name = "OpenCookingMenu"
+	openMenuEvent.Parent = cookingEvents
+end
+
+local cookRecipeEvent = cookingEvents:FindFirstChild("CookRecipeEvent")
+if not cookRecipeEvent then
+	cookRecipeEvent = Instance.new("RemoteEvent")
+	cookRecipeEvent.Name = "CookRecipeEvent"
+	cookRecipeEvent.Parent = cookingEvents
+end
+
+local RECIPES = {
+	ForestSkewer = {
+		Ingredients = {
+			Russula = 3,
+		},
+		RewardItemId = "ForestSkewer",
+		RewardAmount = 1,
+	},
+	FriedDeathCap = {
+		Ingredients = {
+			DeathCap = 1,
+		},
+		RewardItemId = "FriedDeathCap",
+		RewardAmount = 1,
+	},
+}
+
+local function hookPlayerExpBoost(player)
+	task.spawn(function()
+		local xpVal = player:WaitForChild("XP", 15)
+		local leaderstats = player:WaitForChild("leaderstats", 15)
+		local levelVal = leaderstats and leaderstats:WaitForChild("Уровень", 15)
+		if not (xpVal and levelVal) then return end
+
+		local lastXp = xpVal.Value
+		local lastLevel = levelVal.Value
+		local isApplyingBonus = false
+
+		xpVal.Changed:Connect(function(newXp)
+			if isApplyingBonus then
+				lastXp = newXp
+				lastLevel = levelVal.Value
+				return
+			end
+
+			local currentLevel = levelVal.Value
+			local gained = 0
+
+			if currentLevel == lastLevel and newXp > lastXp then
+				gained = newXp - lastXp
+			elseif currentLevel > lastLevel then
+				local prevThreshold = lastLevel * 50
+				gained = math.max(0, (prevThreshold - lastXp) + newXp)
+			end
+
+			local boostEnd = player:GetAttribute("ExpBoostEndTime") or 0
+			if gained > 0 and os.time() < boostEnd then
+				local bonusXp = math.max(1, math.floor(gained * 0.20 + 0.5))
+				isApplyingBonus = true
+				local totalXp = xpVal.Value + bonusXp
+				while totalXp >= levelVal.Value * 50 do
+					totalXp -= levelVal.Value * 50
+					levelVal.Value += 1
+				end
+				xpVal.Value = totalXp
+				isApplyingBonus = false
+			end
+
+			lastXp = xpVal.Value
+			lastLevel = levelVal.Value
+		end)
+	end)
+end
+
+Players.PlayerAdded:Connect(hookPlayerExpBoost)
+for _, p in ipairs(Players:GetPlayers()) do
+	hookPlayerExpBoost(p)
+end
+
+local attachedCampfires = setmetatable({}, { __mode = "k" })
+
+local function attachPromptToCampfire(targetPart)
+	if attachedCampfires[targetPart] then return end
+	attachedCampfires[targetPart] = true
+
+	for _, old in ipairs(targetPart:GetChildren()) do
+		if old:IsA("ProximityPrompt") then
+			old:Destroy()
+		end
+	end
+
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.Name = "CampfireCookPrompt"
+	prompt.ActionText = "Cook"
+	prompt.ObjectText = "Campfire"
+	prompt.KeyboardKeyCode = Enum.KeyCode.E
+	prompt.HoldDuration = 0.4
+	prompt.MaxActivationDistance = 12
+	prompt.RequiresLineOfSight = false
+	prompt.Parent = targetPart
+
+	prompt.Triggered:Connect(function(player)
+		openMenuEvent:FireClient(player, targetPart.Position)
+	end)
+end
+
+local function scanForCampfires()
+	local prop = workspace:FindFirstChild("CampFireProp", true)
+	if prop then
+		local wood = prop:FindFirstChild("Camp_Fire.Wood", true)
+		if wood and wood:IsA("BasePart") then
+			attachPromptToCampfire(wood)
+			return
+		end
+		local anyPart = prop:FindFirstChildWhichIsA("BasePart", true)
+		if anyPart then
+			attachPromptToCampfire(anyPart)
+			return
+		end
+	end
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Fire") and obj.Parent and obj.Parent:IsA("BasePart") then
+			attachPromptToCampfire(obj.Parent)
+		end
+	end
+end
+
+scanForCampfires()
+workspace.DescendantAdded:Connect(function(desc)
+	if desc.Name == "CampFireProp" or desc.Name == "Camp_Fire.Wood" or desc:IsA("Fire") then
+		task.defer(scanForCampfires)
+	end
+end)
+
+cookRecipeEvent.OnServerEvent:Connect(function(player, recipeId)
+	if type(recipeId) ~= "string" then return end
+	local recipe = RECIPES[recipeId]
+	if not recipe then return end
+
+	local invFolder = player:FindFirstChild("MushroomInventory")
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local bagStat = leaderstats and leaderstats:FindFirstChild("Грибы")
+	if not (invFolder and bagStat) then return end
+
+	local totalRequired = 0
+	for mushroomId, reqCount in pairs(recipe.Ingredients) do
+		local valObj = invFolder:FindFirstChild(mushroomId)
+		if not valObj or valObj.Value < reqCount then
+			return
+		end
+		totalRequired += reqCount
+	end
+
+	local grantFn = _G.GrantPlayerItem
+	if type(grantFn) ~= "function" then return end
+
+	for mushroomId, reqCount in pairs(recipe.Ingredients) do
+		local valObj = invFolder:FindFirstChild(mushroomId)
+		valObj.Value -= reqCount
+	end
+	bagStat.Value = math.max(0, bagStat.Value - totalRequired)
+
+	grantFn(player, recipe.RewardItemId, recipe.RewardAmount)
+end)
+
+
+--- PATH: ServerScriptService.AdminServer (Script) ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local ADMIN_NAMES = {
+	["clockinferno"] = true, -- проверка без учета регистра
+}
+
+local ADMIN_IDS = {
+	[game.CreatorId] = true,
+	-- Можешь вписать сюда свой цифровой UserId для 100% надежности
+}
+
+local function isAdmin(player)
+	if not player then return false end
+	local nameLower = string.lower(player.Name)
+	local displayLower = string.lower(player.DisplayName)
+	return ADMIN_NAMES[nameLower] == true
+		or ADMIN_NAMES[displayLower] == true
+		or ADMIN_IDS[player.UserId] == true
+end
+
+local adminFolder = ReplicatedStorage:FindFirstChild("AdminNet") or Instance.new("Folder")
+adminFolder.Name = "AdminNet"
+adminFolder.Parent = ReplicatedStorage
+
+local adminEvent = adminFolder:FindFirstChild("AdminCommand") or Instance.new("RemoteEvent")
+adminEvent.Name = "AdminCommand"
+adminEvent.Parent = adminFolder
+
+local function setupAdminTag(player)
+	player:SetAttribute("IsAdmin", isAdmin(player))
+end
+
+Players.PlayerAdded:Connect(setupAdminTag)
+for _, p in ipairs(Players:GetPlayers()) do
+	setupAdminTag(p)
+end
+
+local function giveMushroom(player, possibleIds, amount)
+	amount = amount or 1
+	local invFolder = player:FindFirstChild("MushroomInventory")
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local bagStat = leaderstats and leaderstats:FindFirstChild("Грибы")
+	if not invFolder then return end
+
+	local targetVal = nil
+	for _, id in ipairs(possibleIds) do
+		local found = invFolder:FindFirstChild(id)
+		if found and (found:IsA("IntValue") or found:IsA("NumberValue")) then
+			targetVal = found
+			break
+		end
+	end
+
+	if not targetVal then
+		targetVal = Instance.new("IntValue")
+		targetVal.Name = possibleIds[1]
+		targetVal.Value = 0
+		targetVal.Parent = invFolder
+	end
+
+	targetVal.Value += amount
+	if bagStat then
+		bagStat.Value += amount
+	end
+end
+
+adminEvent.OnServerEvent:Connect(function(player, action, arg1, arg2)
+	if not isAdmin(player) then return end
+
+	if action == "GiveItem" then
+		if _G.GrantPlayerItem then
+			_G.GrantPlayerItem(player, arg1, arg2 or 1)
+		end
+
+	elseif action == "GiveMushroom" then
+		if arg1 == "FlyAgaric" then
+			giveMushroom(player, {"FlyAgaric", "RedMushroom", "Amanita", "Мухомор"}, arg2 or 1)
+		elseif arg1 == "ForestMushroom" then
+			giveMushroom(player, {"ForestMushroom", "BrownMushroom", "Лесной гриб"}, arg2 or 1)
+		elseif arg1 == "Porcini" then
+			giveMushroom(player, {"Porcini", "WhiteMushroom", "Cep", "Белый гриб"}, arg2 or 1)
+		end
+
+	elseif action == "AddExp" then
+		local xpVal = player:FindFirstChild("XP")
+		local leaderstats = player:FindFirstChild("leaderstats")
+		local levelVal = leaderstats and leaderstats:FindFirstChild("Уровень")
+
+		if xpVal and levelVal then
+			local addAmount = arg1 or 100
+			local boostEnd = player:GetAttribute("ExpBoostEndTime") or 0
+			if os.time() < boostEnd then
+				addAmount = math.floor(addAmount * 1.2 + 0.5)
+			end
+
+			local totalXp = xpVal.Value + addAmount
+			while totalXp >= levelVal.Value * 50 do
+				totalXp -= levelVal.Value * 50
+				levelVal.Value += 1
+			end
+			xpVal.Value = totalXp
+		end
+
+	elseif action == "SetSpeed" then
+		local char = player.Character
+		local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+		if hum then
+			hum.WalkSpeed = arg1 or 35
+		end
+
+	elseif action == "SetBuff" then
+		local now = os.time()
+		local duration = arg1 or 300
+		if duration <= 0 then
+			player:SetAttribute("ExpBoostEndTime", 0)
+			player:SetAttribute("ExpBoostRemaining", 0)
+		else
+			player:SetAttribute("ExpBoostEndTime", now + duration)
+			player:SetAttribute("ExpBoostRemaining", duration)
+		end
+	end
+end)
+
+
+--- PATH: ServerScriptService.ItermAndBuffDatastore (Script) ---
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+
+local Store = DataStoreService:GetDataStore("MushroomHunter_ItemsBuffs_v1")
+local LoadedPlayers = {}
+
+-- Загрузка данных при входе игрока
+local function loadPlayerData(player)
+	local ownedFolder = player:WaitForChild("OwnedItems", 15)
+	if not ownedFolder then return end
+
+	-- Ждем пару кадров, чтобы ItemInventoryServer завершил стартовую инициализацию
+	task.wait(0.3)
+
+	local success, data = pcall(function()
+		return Store:GetAsync("Player_" .. player.UserId)
+	end)
+
+	if success and type(data) == "table" then
+		-- 1. Восстанавливаем все предметы (шашлыки, сапоги, золотую корзинку и т.д.)
+		if type(data.Items) == "table" then
+			for itemId, value in pairs(data.Items) do
+				if type(value) == "number" and value > 0 then
+					local existing = ownedFolder:FindFirstChild(itemId)
+					if existing and existing:IsA("IntValue") then
+						existing.Value = value
+					else
+						if existing then existing:Destroy() end
+						local valObj = Instance.new("IntValue")
+						valObj.Name = itemId
+						valObj.Value = value
+						valObj.Parent = ownedFolder
+					end
+				elseif value == true then
+					if not ownedFolder:FindFirstChild(itemId) then
+						local tag = Instance.new("BoolValue")
+						tag.Name = itemId
+						tag.Value = true
+						tag.Parent = ownedFolder
+					end
+				end
+			end
+		end
+
+		-- 2. Восстанавливаем надетый предмет (сапоги, фонарь, корзинку)
+		if type(data.EquippedItem) == "string" and data.EquippedItem ~= "" then
+			player:SetAttribute("EquippedItem", data.EquippedItem)
+
+			-- Применяем бонус скорости от сапог, если персонаж уже загрузился
+			local char = player.Character
+			local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+			if data.EquippedItem == "ForestBoots" then
+				if char then char:SetAttribute("ItemSpeedBonus", 3) end
+				if hum and hum.WalkSpeed < 14 then
+					hum.WalkSpeed = 14
+				end
+			end
+		end
+
+		-- 3. Восстанавливаем бафф опыта (сохраняется чистый остаток секунд, даже если игрок был оффлайн)
+		if type(data.BuffRemaining) == "number" and data.BuffRemaining > 0 then
+			local newEnd = os.time() + math.floor(data.BuffRemaining)
+			player:SetAttribute("ExpBoostEndTime", newEnd)
+			player:SetAttribute("ExpBoostRemaining", math.floor(data.BuffRemaining))
+		end
+	end
+
+	LoadedPlayers[player.UserId] = true
+end
+
+-- Сохранение данных игрока
+local function savePlayerData(player)
+	-- Защита от перезаписи пустыми данными, если игрок вышел до завершения загрузки
+	if not LoadedPlayers[player.UserId] then return end
+
+	local ownedFolder = player:FindFirstChild("OwnedItems")
+	if not ownedFolder then return end
+
+	local itemsToSave = {}
+	for _, child in ipairs(ownedFolder:GetChildren()) do
+		if child:IsA("IntValue") and child.Value > 0 then
+			itemsToSave[child.Name] = child.Value
+		elseif child:IsA("BoolValue") and child.Value == true then
+			itemsToSave[child.Name] = true
+		end
+	end
+
+	local endTime = player:GetAttribute("ExpBoostEndTime") or 0
+	local remainingBuff = math.max(0, endTime - os.time())
+
+	local payload = {
+		Items = itemsToSave,
+		EquippedItem = player:GetAttribute("EquippedItem") or "",
+		BuffRemaining = remainingBuff,
+	}
+
+	pcall(function()
+		Store:SetAsync("Player_" .. player.UserId, payload)
+	end)
+end
+
+Players.PlayerAdded:Connect(loadPlayerData)
+for _, p in ipairs(Players:GetPlayers()) do
+	task.spawn(loadPlayerData, p)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	savePlayerData(player)
+	LoadedPlayers[player.UserId] = nil
+end)
+
+-- Обязательное сохранение всех игроков при закрытии/перезапуске сервера
+game:BindToClose(function()
+	for _, player in ipairs(Players:GetPlayers()) do
+		savePlayerData(player)
+	end
+end)
+
+
+
+--- PATH: ServerScriptService.TreeRockCleaner (Script) ---
+local Workspace = game:GetService("Workspace")
+
+local function cleanTreesInRocks()
+	local voxelWorld = Workspace:WaitForChild("VoxelWorld", 15)
+	if not voxelWorld then
+		return
+	end
+
+	task.wait(2) -- Ждём прогрузки геометрии леса
+
+	local overlapParams = OverlapParams.new()
+	overlapParams.FilterType = Enum.RaycastFilterType.Include
+
+	-- Собираем все скалы, камни и граничные стены в фильтр
+	local rockObjects = {}
+	for _, obj in ipairs(voxelWorld:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			local lowerName = string.lower(obj.Name)
+			local parentName = obj.Parent and string.lower(obj.Parent.Name) or ""
+			if string.find(lowerName, "rock")
+				or string.find(lowerName, "stone")
+				or string.find(lowerName, "cliff")
+				or string.find(lowerName, "border")
+				or string.find(lowerName, "wall")
+				or string.find(parentName, "rock")
+				or string.find(parentName, "cliff")
+				or string.find(parentName, "border")
+				or obj.Material == Enum.Material.Slate
+				or obj.Material == Enum.Material.Rock
+			then
+				table.insert(rockObjects, obj)
+			end
+		end
+	end
+
+	if #rockObjects == 0 then
+		return
+	end
+
+	overlapParams.FilterDescendantsInstances = rockObjects
+
+	local removedCount = 0
+	for _, item in ipairs(voxelWorld:GetChildren()) do
+		local lowerName = string.lower(item.Name)
+		if string.find(lowerName, "tree") or string.find(lowerName, "pine") or string.find(lowerName, "oak") then
+			local cf, size
+			if item:IsA("Model") then
+				cf, size = item:GetBoundingBox()
+			elseif item:IsA("BasePart") then
+				cf, size = item.CFrame, item.Size
+			end
+
+			if cf and size then
+				-- Проверяем нижнюю и среднюю часть ствола (с запасом 1.5 студа по краям)
+				local checkSize = Vector3.new(math.max(2, size.X * 0.45), size.Y * 0.75, math.max(2, size.Z * 0.45))
+				local checkCFrame = cf * CFrame.new(0, -size.Y * 0.1, 0)
+				local hits = Workspace:GetPartBoundsInBox(checkCFrame, checkSize, overlapParams)
+
+				if #hits > 0 then
+					item:Destroy()
+					removedCount += 1
+				end
+			end
+		end
+	end
+
+	if removedCount > 0 then
+		print("[TreeRockCleaner] Удалено деревьев, застрявших в скалах:", removedCount)
+	end
+end
+
+task.spawn(cleanTreesInRocks)
+
+
+
+--- PATH: ServerScriptService.AtlasServer (Script) ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local atlasRemote = ReplicatedStorage:FindFirstChild("AtlasRemote") or Instance.new("RemoteEvent")
+atlasRemote.Name = "AtlasRemote"
+atlasRemote.Parent = ReplicatedStorage
+
+local MUSHROOM_REWARDS = {
+	DeathCap      = { Coins = 10,  XP = 15 },
+	FlyAgaric     = { Coins = 15,  XP = 15 },
+	Russula       = { Coins = 15,  XP = 20 },
+	SlipperyJack  = { Coins = 25,  XP = 30 },
+	MossBolete    = { Coins = 30,  XP = 35 },
+	Parasol       = { Coins = 35,  XP = 40 },
+	HoneyFungus   = { Coins = 40,  XP = 45 },
+	SaffronCap    = { Coins = 60,  XP = 65 },
+	WoollyMilkcap = { Coins = 75,  XP = 80 },
+	WhiteMilkcap  = { Coins = 100, XP = 100 },
+	Porcini       = { Coins = 120, XP = 120 },
+	Morel         = { Coins = 250, XP = 200 },
+}
+
+local ALL_IDS = {
+	"DeathCap", "FlyAgaric", "Russula", "SlipperyJack",
+	"MossBolete", "Parasol", "HoneyFungus", "SaffronCap",
+	"WoollyMilkcap", "WhiteMilkcap", "Porcini", "Morel",
+}
+
+local function updateAtlasProgress(player)
+	local discFolder = player:FindFirstChild("DiscoveredMushrooms")
+	if not discFolder then return end
+
+	local count = 0
+	for _, id in ipairs(ALL_IDS) do
+		local flag = discFolder:FindFirstChild(id)
+		if flag and flag.Value == true then
+			count += 1
+		end
+	end
+
+	player:SetAttribute("AtlasDiscoveredCount", count)
+	player:SetAttribute("AtlasCompleteBonus", count >= #ALL_IDS)
+end
+
+local function setupPlayerAtlas(player)
+	local discFolder = player:FindFirstChild("DiscoveredMushrooms") or Instance.new("Folder")
+	discFolder.Name = "DiscoveredMushrooms"
+	discFolder.Parent = player
+
+	local claimedFolder = player:FindFirstChild("ClaimedAtlasRewards") or Instance.new("Folder")
+	claimedFolder.Name = "ClaimedAtlasRewards"
+	claimedFolder.Parent = player
+
+	for _, id in ipairs(ALL_IDS) do
+		local dVal = discFolder:FindFirstChild(id) or Instance.new("BoolValue")
+		dVal.Name = id
+		dVal.Parent = discFolder
+
+		local cVal = claimedFolder:FindFirstChild(id) or Instance.new("BoolValue")
+		cVal.Name = id
+		cVal.Parent = claimedFolder
+
+		dVal.Changed:Connect(function()
+			updateAtlasProgress(player)
+		end)
+	end
+
+	task.spawn(function()
+		local mushroomInv = player:WaitForChild("MushroomInventory", 20)
+		if not mushroomInv then return end
+
+		for _, id in ipairs(ALL_IDS) do
+			local invVal = mushroomInv:WaitForChild(id, 10)
+			if invVal and invVal:IsA("IntValue") then
+				if invVal.Value > 0 and not discFolder[id].Value then
+					discFolder[id].Value = true
+				end
+
+				local lastAmount = invVal.Value
+				invVal.Changed:Connect(function(newAmount)
+					if newAmount > lastAmount then
+						if not discFolder[id].Value then
+							discFolder[id].Value = true
+							atlasRemote:FireClient(player, "Discovered", id)
+						end
+					end
+					lastAmount = newAmount
+				end)
+			end
+		end
+
+		updateAtlasProgress(player)
+	end)
+end
+
+atlasRemote.OnServerEvent:Connect(function(player, action, targetId)
+	local discFolder = player:FindFirstChild("DiscoveredMushrooms")
+	local claimedFolder = player:FindFirstChild("ClaimedAtlasRewards")
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local xpVal = player:FindFirstChild("XP")
+
+	if not discFolder or not claimedFolder or not leaderstats then return end
+
+	local function claimSingle(id)
+		local reward = MUSHROOM_REWARDS[id]
+		local isDisc = discFolder:FindFirstChild(id)
+		local isClaimed = claimedFolder:FindFirstChild(id)
+
+		if reward and isDisc and isDisc.Value and isClaimed and not isClaimed.Value then
+			isClaimed.Value = true
+			if leaderstats:FindFirstChild("Монеты") then
+				leaderstats["Монеты"].Value += reward.Coins
+			end
+			if xpVal then
+				xpVal.Value += reward.XP
+			end
+			return true
+		end
+		return false
+	end
+
+	if action == "Claim" and type(targetId) == "string" then
+		claimSingle(targetId)
+	elseif action == "ClaimAll" then
+		for _, id in ipairs(ALL_IDS) do
+			claimSingle(id)
+		end
+	end
+end)
+
+Players.PlayerAdded:Connect(setupPlayerAtlas)
+for _, p in ipairs(Players:GetPlayers()) do
+	setupPlayerAtlas(p)
+end
+
+
+--- PATH: ServerScriptService.Server (Script) ---
+print("Hello world, from server!")
+
+
+--- PATH: ReplicatedStorage.Shared.Hello (ModuleScript) ---
+return function()
+	print("Hello, world!")
+end
+
+
+--- PATH: StarterGui.StartMenu (LocalScript) ---
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+if not player:GetAttribute("Language") then player:SetAttribute("Language", "EN") end
+local function isRU() return player:GetAttribute("Language") == "RU" end
+
+-- Каменно-мшистая воксельная палитра
+local OUTLINE      = Color3.fromRGB(18, 20, 22)
+local STONE_MAIN   = Color3.fromRGB(92, 98, 106)
+local STONE_LIGHT  = Color3.fromRGB(136, 144, 154)
+local STONE_DARK   = Color3.fromRGB(54, 58, 64)
+local STONE_DEEP   = Color3.fromRGB(36, 39, 44)
+local MOSS_LIGHT   = Color3.fromRGB(108, 186, 68)
+local MOSS_MAIN    = Color3.fromRGB(72, 142, 46)
+local MOSS_DARK    = Color3.fromRGB(44, 92, 30)
+local TEXT_MAIN    = Color3.fromRGB(246, 248, 250)
+local TEXT_GOLD    = Color3.fromRGB(255, 214, 78)
+
+-- Объёмная каменная фаска
+local function addStoneBevel(parent, lightCol, darkCol, bottomThickness)
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 4)
+	top.BackgroundColor3 = lightCol or STONE_LIGHT
+	top.BorderSizePixel = 0
+	top.ZIndex = parent.ZIndex + 1
+	top.Parent = parent
+
+	local left = Instance.new("Frame")
+	left.Size = UDim2.new(0, 4, 1, 0)
+	left.BackgroundColor3 = lightCol or STONE_LIGHT
+	left.BorderSizePixel = 0
+	left.ZIndex = parent.ZIndex + 1
+	left.Parent = parent
+
+	local bottom = Instance.new("Frame")
+	bottom.AnchorPoint = Vector2.new(0, 1)
+	bottom.Position = UDim2.fromScale(0, 1)
+	bottom.Size = UDim2.new(1, 0, 0, bottomThickness or 6)
+	bottom.BackgroundColor3 = darkCol or STONE_DARK
+	bottom.BorderSizePixel = 0
+	bottom.ZIndex = parent.ZIndex + 1
+	bottom.Parent = parent
+
+	local right = Instance.new("Frame")
+	right.AnchorPoint = Vector2.new(1, 0)
+	right.Position = UDim2.fromScale(1, 0)
+	right.Size = UDim2.new(0, 4, 1, 0)
+	right.BackgroundColor3 = darkCol or STONE_DARK
+	right.BorderSizePixel = 0
+	right.ZIndex = parent.ZIndex + 1
+	right.Parent = parent
+end
+
+-- Пиксельный мох в правом верхнем углу
+local function addTopRightMoss(parent, scalePx)
+	local s = scalePx or 4
+	local patches = {
+		{ x = 0,  y = 0,  w = 10, h = 2, c = MOSS_LIGHT },
+		{ x = 2,  y = 2,  w = 8,  h = 2, c = MOSS_MAIN },
+		{ x = 0,  y = 2,  w = 2,  h = 5, c = MOSS_MAIN },
+		{ x = 0,  y = 7,  w = 2,  h = 2, c = MOSS_DARK },
+		{ x = 5,  y = 4,  w = 3,  h = 2, c = MOSS_DARK },
+		{ x = 10, y = 0,  w = 4,  h = 1, c = MOSS_MAIN },
+	}
+	for _, p in patches do
+		local block = Instance.new("Frame")
+		block.AnchorPoint = Vector2.new(1, 0)
+		block.Position = UDim2.new(1, -p.x * s, 0, p.y * s)
+		block.Size = UDim2.fromOffset(p.w * s, p.h * s)
+		block.BackgroundColor3 = p.c
+		block.BorderSizePixel = 0
+		block.ZIndex = parent.ZIndex + 2
+		block.Parent = parent
+	end
+end
+
+-- Текст с 3D-экструзией (глубокая тень как в логотипе Minecraft)
+local function styleBlockText(label, fontEnum, shadowDepth)
+	local depth = shadowDepth or 4
+	label.Font = fontEnum
+	label.ZIndex = math.max(label.ZIndex, 6)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = OUTLINE
+	stroke.Thickness = depth >= 5 and 3.4 or 2.2
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Parent = label
+
+	local shadow = Instance.new("TextLabel")
+	shadow.Name = "DeepShadow"
+	shadow.BackgroundTransparency = 1
+	shadow.Position = UDim2.fromOffset(0, depth)
+	shadow.Size = UDim2.fromScale(1, 1)
+	shadow.Font = fontEnum
+	shadow.TextSize = label.TextSize
+	shadow.TextScaled = label.TextScaled
+	shadow.TextXAlignment = label.TextXAlignment
+	shadow.TextYAlignment = label.TextYAlignment
+	shadow.TextColor3 = OUTLINE
+	shadow.Text = label.Text
+	shadow.ZIndex = label.ZIndex - 1
+	shadow.Parent = label
+
+	label:GetPropertyChangedSignal("Text"):Connect(function()
+		shadow.Text = label.Text
+	end)
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "MainMenuGui"
+gui.IgnoreGuiInset = true
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 100
+gui.Parent = playerGui
+
+local overlay = Instance.new("Frame")
+overlay.Size = UDim2.fromScale(1, 1)
+overlay.BackgroundColor3 = Color3.fromRGB(14, 17, 15)
+overlay.BackgroundTransparency = 0.42
+overlay.BorderSizePixel = 0
+overlay.Parent = gui
+
+-- Каменный переключатель языка EN / RU справа сверху
+local langOuter = Instance.new("Frame")
+langOuter.AnchorPoint = Vector2.new(1, 0)
+langOuter.Position = UDim2.new(1, -24, 0, 24)
+langOuter.Size = UDim2.fromOffset(146, 50)
+langOuter.BackgroundColor3 = OUTLINE
+langOuter.BorderSizePixel = 0
+langOuter.ZIndex = 3
+langOuter.Parent = overlay
+
+local langBox = Instance.new("Frame")
+langBox.Position = UDim2.fromOffset(3, 3)
+langBox.Size = UDim2.new(1, -6, 1, -6)
+langBox.BackgroundColor3 = STONE_DEEP
+langBox.BorderSizePixel = 0
+langBox.ZIndex = 3
+langBox.Parent = langOuter
+addStoneBevel(langBox, STONE_DARK, STONE_LIGHT, 3)
+
+local enBtn = Instance.new("TextButton")
+enBtn.Position = UDim2.fromOffset(4, 4)
+enBtn.Size = UDim2.fromOffset(64, 36)
+enBtn.BorderSizePixel = 0
+enBtn.AutoButtonColor = false
+enBtn.Text = "EN"
+enBtn.TextSize = 16
+enBtn.ZIndex = 5
+enBtn.Parent = langBox
+styleBlockText(enBtn, Enum.Font.GothamBlack, 2)
+
+local ruBtn = Instance.new("TextButton")
+ruBtn.Position = UDim2.fromOffset(72, 4)
+ruBtn.Size = UDim2.fromOffset(64, 36)
+ruBtn.BorderSizePixel = 0
+ruBtn.AutoButtonColor = false
+ruBtn.Text = "RU"
+ruBtn.TextSize = 16
+ruBtn.ZIndex = 5
+ruBtn.Parent = langBox
+styleBlockText(ruBtn, Enum.Font.GothamBlack, 2)
+
+-- Центральный контейнер меню (укрупнённый)
+local centerBox = Instance.new("Frame")
+centerBox.AnchorPoint = Vector2.new(0.5, 0.5)
+centerBox.Position = UDim2.fromScale(0.5, 0.48)
+centerBox.Size = UDim2.fromOffset(880, 340)
+centerBox.BackgroundTransparency = 1
+centerBox.ZIndex = 4
+centerBox.Parent = overlay
+
+local menuScale = Instance.new("UIScale")
+menuScale.Scale = 1.15
+menuScale.Parent = centerBox
+
+-- Главный заголовок в стиле Minecraft
+local titleHolder = Instance.new("Frame")
+titleHolder.AnchorPoint = Vector2.new(0.5, 0)
+titleHolder.Position = UDim2.fromScale(0.5, 0)
+titleHolder.Size = UDim2.fromOffset(860, 126)
+titleHolder.BackgroundTransparency = 1
+titleHolder.ZIndex = 5
+titleHolder.Parent = centerBox
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.fromScale(1, 1)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "MUSHROOM HUNTER"
+titleLbl.TextColor3 = Color3.fromRGB(238, 243, 248)
+titleLbl.TextScaled = true
+titleLbl.ZIndex = 7
+titleLbl.Parent = titleHolder
+styleBlockText(titleLbl, Enum.Font.Arcade, 8)
+
+-- Пиксельный мох прижат к правому верхнему углу буквы R
+local titleMoss = Instance.new("Frame")
+titleMoss.AnchorPoint = Vector2.new(1, 0)
+titleMoss.Position = UDim2.new(1, -24, 0, 24)
+titleMoss.Size = UDim2.fromOffset(60, 40)
+titleMoss.BackgroundTransparency = 1
+titleMoss.ZIndex = 8
+titleMoss.Parent = titleHolder
+addTopRightMoss(titleMoss, 4)
+
+-- Чистый золотой слоган без рамки (не похож на кнопку)
+local subLbl = Instance.new("TextLabel")
+subLbl.AnchorPoint = Vector2.new(0.5, 0)
+subLbl.Position = UDim2.new(0.5, 0, 0, 134)
+subLbl.Size = UDim2.fromOffset(620, 34)
+subLbl.BackgroundTransparency = 1
+subLbl.Text = "FIND, HARVEST, SELL"
+subLbl.TextColor3 = TEXT_GOLD
+subLbl.TextSize = 21
+subLbl.ZIndex = 6
+subLbl.Parent = centerBox
+styleBlockText(subLbl, Enum.Font.GothamBlack, 3)
+
+-- Массивная каменно-замшелая кнопка PLAY
+local playOuter = Instance.new("Frame")
+playOuter.AnchorPoint = Vector2.new(0.5, 0)
+playOuter.Position = UDim2.new(0.5, 0, 0, 198)
+playOuter.Size = UDim2.fromOffset(310, 84)
+playOuter.BackgroundColor3 = OUTLINE
+playOuter.BorderSizePixel = 0
+playOuter.ZIndex = 4
+playOuter.Parent = centerBox
+
+local playBtn = Instance.new("TextButton")
+playBtn.Position = UDim2.fromOffset(4, 4)
+playBtn.Size = UDim2.new(1, -8, 1, -8)
+playBtn.BackgroundColor3 = STONE_MAIN
+playBtn.BorderSizePixel = 0
+playBtn.Text = "PLAY"
+playBtn.TextColor3 = TEXT_MAIN
+playBtn.TextSize = 32
+playBtn.AutoButtonColor = false
+playBtn.ZIndex = 5
+playBtn.Parent = playOuter
+styleBlockText(playBtn, Enum.Font.GothamBlack, 4)
+
+addStoneBevel(playBtn, STONE_LIGHT, STONE_DARK, 8)
+addTopRightMoss(playBtn, 4)
+
+-- Каменная фактура на кнопке
+for _, spot in {
+	{ x = 20,  y = 16, w = 16, h = 6, c = STONE_DARK },
+	{ x = 36,  y = 50, w = 22, h = 6, c = STONE_DARK },
+	{ x = 220, y = 48, w = 18, h = 6, c = STONE_LIGHT },
+	} do
+	local cr = Instance.new("Frame")
+	cr.Position = UDim2.fromOffset(spot.x, spot.y)
+	cr.Size = UDim2.fromOffset(spot.w, spot.h)
+	cr.BackgroundColor3 = spot.c
+	cr.BackgroundTransparency = 0.45
+	cr.BorderSizePixel = 0
+	cr.ZIndex = 5
+	cr.Parent = playBtn
+end
+
+-- Анимация наведения и нажатия
+playBtn.MouseEnter:Connect(function()
+	playBtn.BackgroundColor3 = Color3.fromRGB(108, 115, 124)
+end)
+playBtn.MouseLeave:Connect(function()
+	playBtn.BackgroundColor3 = STONE_MAIN
+	playBtn.Position = UDim2.fromOffset(4, 4)
+end)
+playBtn.MouseButton1Down:Connect(function()
+	playBtn.Position = UDim2.fromOffset(4, 8)
+end)
+playBtn.MouseButton1Up:Connect(function()
+	playBtn.Position = UDim2.fromOffset(4, 4)
+end)
+
+local blackFade = Instance.new("Frame")
+blackFade.Size = UDim2.fromScale(1, 1)
+blackFade.BackgroundColor3 = Color3.fromRGB(8, 9, 11)
+blackFade.BackgroundTransparency = 1
+blackFade.BorderSizePixel = 0
+blackFade.ZIndex = 20
+blackFade.Parent = gui
+
+local blur = Instance.new("BlurEffect", Lighting)
+blur.Size = 14
+
+local inMenu, transitioning, controls, orbitConn = true, false, nil, nil
+task.spawn(function()
+	local pm = player:WaitForChild("PlayerScripts", 5) and player.PlayerScripts:WaitForChild("PlayerModule", 5)
+	if pm and inMenu then controls = require(pm):GetControls(); controls:Disable() end
+end)
+
+task.spawn(function()
+	local root = (player.Character or player.CharacterAdded:Wait()):WaitForChild("HumanoidRootPart")
+	if not inMenu then return end
+	local cam = Workspace.CurrentCamera
+	cam.CameraType = Enum.CameraType.Scriptable
+	local a = 0
+		orbitConn = RunService.RenderStepped:Connect(function(dt)
+			if not inMenu then return end
+			a += dt * 0.18
+			local tp = root.Position + Vector3.new(0, 3, 0)
+			cam.CFrame = CFrame.lookAt(tp + Vector3.new(math.cos(a) * 26, 13, math.sin(a) * 26), tp)
+		end)
+end)
+task.spawn(function()
+	local ev = ReplicatedStorage:WaitForChild("PortalTeleportEvent", 15)
+	if ev then
+		ev.OnClientEvent:Connect(function(status)
+			if status == "Finish" and transitioning then
+				if controls then controls:Enable() end
+				local f = TweenService:Create(blackFade, TweenInfo.new(0.85), { BackgroundTransparency = 1 })
+				f:Play(); f.Completed:Wait()
+				transitioning = false
+			end
+		end)
+	end
+end)
+local function enterSunsetWoods()
+	if inMenu or transitioning then return end
+	transitioning = true
+	if controls then controls:Disable() end
+	local f = TweenService:Create(blackFade, TweenInfo.new(0.45), { BackgroundTransparency = 0 })
+	f:Play(); f.Completed:Wait()
+	local ev = ReplicatedStorage:FindFirstChild("PortalTeleportEvent")
+	if ev then
+		ev:FireServer("SunsetWoods")
+	else
+		task.wait(1)
+		if controls then controls:Enable() end
+		TweenService:Create(blackFade, TweenInfo.new(0.5), { BackgroundTransparency = 1 }):Play()
+		transitioning = false
+	end
+end
+playBtn.MouseButton1Click:Connect(function()
+	if not inMenu then return end
+	inMenu = false
+	local f1 = TweenService:Create(blackFade, TweenInfo.new(0.55), { BackgroundTransparency = 0 })
+	f1:Play(); f1.Completed:Wait()
+	if orbitConn then orbitConn:Disconnect() end
+	overlay.Visible = false
+	blur:Destroy()
+	Workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
+	task.wait(0.35)
+	if controls then controls:Enable() end
+	TweenService:Create(blackFade, TweenInfo.new(0.85), { BackgroundTransparency = 1 }):Play()
+end)
+local pTitle, pSub, pPrompt = nil, nil, nil
+local function updateTexts()
+	local ru = isRU()
+	subLbl.Text = ru and "НАЙДИ, СОБЕРИ, ПРОДАЙ" or "FIND, HARVEST, SELL"
+	playBtn.Text = ru and "ИГРАТЬ" or "PLAY"
+	ruBtn.BackgroundColor3 = ru and MOSS_MAIN or STONE_DARK
+	ruBtn.TextColor3 = ru and TEXT_MAIN or Color3.fromRGB(165, 172, 180)
+	enBtn.BackgroundColor3 = ru and STONE_DARK or MOSS_MAIN
+	enBtn.TextColor3 = ru and Color3.fromRGB(165, 172, 180) or TEXT_MAIN
+	if pTitle and pSub and pPrompt then
+		pTitle.Text = ru and "ЗАКАТНЫЙ ЛЕС" or "SUNSET WOODS"
+		pSub.Text = ru and "[ Войди или нажми E ]" or "[ Walk in or press E ]"
+		pPrompt.ObjectText = ru and "Закатный лес" or "Sunset Woods"
+		pPrompt.ActionText = ru and "Войти" or "Enter"
+	end
+end
+local function setLang(l)
+	player:SetAttribute("Language", l)
+	local ev = ReplicatedStorage:FindFirstChild("SetLanguageEvent")
+	if ev then ev:FireServer(l) end
+	updateTexts()
+end
+enBtn.MouseButton1Click:Connect(function() setLang("EN") end)
+ruBtn.MouseButton1Click:Connect(function() setLang("RU") end)
+updateTexts()
+task.spawn(function()
+	local portalObj = Workspace:WaitForChild("Portal_SunsetWoods", 20)
+	if not portalObj then return end
+	for _, old in portalObj:GetDescendants() do
+		if old:IsA("BillboardGui") or old:IsA("ProximityPrompt") or old.Name == "PortalCenterAnchor" then old:Destroy() end
+	end
+	local cf, size = portalObj:GetBoundingBox()
+	local anchor = Instance.new("Part", portalObj)
+	anchor.Name = "PortalCenterAnchor"
+	anchor.Size = Vector3.new(1, 1, 1)
+	anchor.Position = cf.Position + Vector3.new(0, size.Y * 0.5 + 1.2, 0)
+	anchor.Anchored = true; anchor.CanCollide = false; anchor.Transparency = 1
+	local bb = Instance.new("BillboardGui", anchor)
+	bb.Size = UDim2.fromOffset(260, 58)
+	bb.StudsOffset = Vector3.new(0, 0.8, 0)
+	bb.MaxDistance = 55
+	pTitle = Instance.new("TextLabel", bb)
+	pTitle.Size = UDim2.fromScale(1, 0.55); pTitle.BackgroundTransparency = 1
+	pTitle.TextColor3 = Color3.fromRGB(245, 175, 70); pTitle.TextScaled = true; pTitle.Font = Enum.Font.GothamBlack
+	local st = Instance.new("UIStroke", pTitle); st.Color = Color3.fromRGB(25, 20, 15); st.Thickness = 2
+	pSub = Instance.new("TextLabel", bb)
+	pSub.Position = UDim2.fromScale(0, 0.55); pSub.Size = UDim2.fromScale(1, 0.45); pSub.BackgroundTransparency = 1
+	pSub.TextColor3 = Color3.fromRGB(245, 245, 245); pSub.TextScaled = true; pSub.Font = Enum.Font.GothamBold
+	pPrompt = Instance.new("ProximityPrompt", anchor)
+	pPrompt.KeyboardKeyCode = Enum.KeyCode.E; pPrompt.HoldDuration = 0.15; pPrompt.MaxActivationDistance = 12; pPrompt.RequiresLineOfSight = false
+	updateTexts()
+	pPrompt.Triggered:Connect(enterSunsetWoods)
+	for _, d in portalObj:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Touched:Connect(function(hit) if hit and hit.Parent == player.Character then enterSunsetWoods() end end)
+		end
+	end
+end)
+
+--- PATH: StarterGui.InventoryUI (LocalScript) ---
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local isMobile = UserInputService.TouchEnabled
+
+local invFolder = player:WaitForChild("MushroomInventory")
+local maxCap = player:WaitForChild("BackpackCapacity")
+local leaderstats = player:WaitForChild("leaderstats")
+local totalMushrooms = leaderstats:WaitForChild("Грибы")
+
+local RARITY_STYLES = {
+	COMMON = {
+		Text = Color3.fromRGB(175, 180, 190),
+		BorderLight = Color3.fromRGB(155, 160, 170),
+		BorderDark = Color3.fromRGB(85, 90, 98),
+	},
+	UNCOMMON = {
+		Text = Color3.fromRGB(95, 225, 105),
+		BorderLight = Color3.fromRGB(85, 210, 95),
+		BorderDark = Color3.fromRGB(38, 115, 45),
+	},
+	RARE = {
+		Text = Color3.fromRGB(85, 185, 255),
+		BorderLight = Color3.fromRGB(80, 180, 255),
+		BorderDark = Color3.fromRGB(35, 95, 155),
+	},
+}
+
+local LOCALE = {
+	EN = {
+		BagBtn = isMobile and "BAG %d/%d" or "BAG %d/%d [B]",
+		Title = "MUSHROOM BASKET",
+		Capacity = "SPACE: %d / %d",
+		ValueFormat = "%s  •  %d COINS  •  +%d EXP",
+		PoisonFormat = "%s  •  POISON (-4 EXP)",
+		EmptyText = "BASKET IS EMPTY",
+		Mushrooms = {
+			DeathCap      = { Name = "DEATH CAP",        Rarity = "COMMON",   RarityKey = "COMMON",   Price = 0,  Exp = -4 },
+			FlyAgaric     = { Name = "FLY AGARIC",       Rarity = "COMMON",   RarityKey = "COMMON",   Price = 3,  Exp = 2 },
+			Russula       = { Name = "RUSSULA",          Rarity = "COMMON",   RarityKey = "COMMON",   Price = 5,  Exp = 5 },
+			SlipperyJack  = { Name = "SLIPPERY JACK",    Rarity = "COMMON",   RarityKey = "COMMON",   Price = 9,  Exp = 11 },
+			MossBolete    = { Name = "MOSS BOLETE",      Rarity = "COMMON",   RarityKey = "COMMON",   Price = 10, Exp = 12 },
+			Parasol       = { Name = "PARASOL",          Rarity = "COMMON",   RarityKey = "COMMON",   Price = 12, Exp = 15 },
+			HoneyFungus   = { Name = "HONEY FUNGUS",     Rarity = "COMMON",   RarityKey = "COMMON",   Price = 14, Exp = 16 },
+			SaffronCap    = { Name = "SAFFRON MILK CAP", Rarity = "UNCOMMON", RarityKey = "UNCOMMON", Price = 18, Exp = 20 },
+			WoollyMilkcap = { Name = "WOOLLY MILKCAP",   Rarity = "UNCOMMON", RarityKey = "UNCOMMON", Price = 20, Exp = 24 },
+			WhiteMilkcap  = { Name = "WHITE MILKCAP",    Rarity = "UNCOMMON", RarityKey = "UNCOMMON", Price = 25, Exp = 30 },
+			Porcini       = { Name = "PORCINI",          Rarity = "UNCOMMON", RarityKey = "UNCOMMON", Price = 28, Exp = 32 },
+			Morel         = { Name = "MOREL",            Rarity = "RARE",     RarityKey = "RARE",     Price = 35, Exp = 50 },
+		},
+	},
+	RU = {
+		BagBtn = isMobile and "РЮКЗАК %d/%d" or "РЮКЗАК %d/%d [B]",
+		Title = "КОРЗИНА ГРИБНИКА",
+		Capacity = "МЕСТО: %d / %d",
+		ValueFormat = "%s  •  %d МОН.  •  +%d EXP",
+		PoisonFormat = "%s  •  ЯД (-4 EXP)",
+		EmptyText = "КОРЗИНА ПУСТА",
+		Mushrooms = {
+			DeathCap      = { Name = "БЛЕДНАЯ ПОГАНКА",  Rarity = "ОБЫЧНЫЙ",   RarityKey = "COMMON",   Price = 0,  Exp = -4 },
+			FlyAgaric     = { Name = "МУХОМОР",          Rarity = "ОБЫЧНЫЙ",   RarityKey = "COMMON",   Price = 3,  Exp = 2 },
+			Russula       = { Name = "СЫРОЕЖКА",         Rarity = "ОБЫЧНЫЙ",   RarityKey = "COMMON",   Price = 5,  Exp = 5 },
+			SlipperyJack  = { Name = "МАСЛЁНОК",         Rarity = "ОБЫЧНЫЙ",   RarityKey = "COMMON",   Price = 9,  Exp = 11 },
+			MossBolete    = { Name = "МОХОВИК",          Rarity = "ОБЫЧНЫЙ",   RarityKey = "COMMON",   Price = 10, Exp = 12 },
+			Parasol       = { Name = "ЗОНТИК",           Rarity = "ОБЫЧНЫЙ",   RarityKey = "COMMON",   Price = 12, Exp = 15 },
+			HoneyFungus   = { Name = "ОПЁНОК",           Rarity = "ОБЫЧНЫЙ",   RarityKey = "COMMON",   Price = 14, Exp = 16 },
+			SaffronCap    = { Name = "РЫЖИК",            Rarity = "НЕОБЫЧНЫЙ", RarityKey = "UNCOMMON", Price = 18, Exp = 20 },
+			WoollyMilkcap = { Name = "ВОЛНУШКА",         Rarity = "НЕОБЫЧНЫЙ", RarityKey = "UNCOMMON", Price = 20, Exp = 24 },
+			WhiteMilkcap  = { Name = "ГРУЗДЬ",           Rarity = "НЕОБЫЧНЫЙ", RarityKey = "UNCOMMON", Price = 25, Exp = 30 },
+			Porcini       = { Name = "БЕЛЫЙ ГРИБ",       Rarity = "НЕОБЫЧНЫЙ", RarityKey = "UNCOMMON", Price = 28, Exp = 32 },
+			Morel         = { Name = "СМОРЧОК",          Rarity = "РЕДКИЙ",    RarityKey = "RARE",     Price = 35, Exp = 50 },
+		},
+	},
+}
+
+local function getLang()
+	return (player:GetAttribute("Language") == "RU") and "RU" or "EN"
+end
+
+local OUTLINE     = Color3.fromRGB(22, 16, 12)
+local WOOD_MAIN   = Color3.fromRGB(78, 56, 38)
+local WOOD_HOVER  = Color3.fromRGB(96, 70, 48)
+local WOOD_LIGHT  = Color3.fromRGB(115, 85, 58)
+local WOOD_DARK   = Color3.fromRGB(48, 34, 23)
+local SLOT_BG     = Color3.fromRGB(44, 32, 22)
+local SLOT_INNER  = Color3.fromRGB(30, 21, 15)
+local TEXT_MAIN   = Color3.fromRGB(255, 248, 232)
+local TEXT_SUB    = Color3.fromRGB(185, 165, 138)
+local TEXT_GOLD   = Color3.fromRGB(255, 212, 82)
+local FULL_ALERT  = Color3.fromRGB(210, 60, 50)
+
+local SPRITE_PALETTE = {
+	O = Color3.fromRGB(20, 14, 10), W = Color3.fromRGB(250, 246, 236), S = Color3.fromRGB(208, 198, 178),
+	G = Color3.fromRGB(92, 168, 62), D = Color3.fromRGB(186, 204, 156), d = Color3.fromRGB(142, 162, 114),
+	R = Color3.fromRGB(215, 48, 45), r = Color3.fromRGB(155, 28, 28), P = Color3.fromRGB(218, 68, 112),
+	p = Color3.fromRGB(168, 42, 82), F = Color3.fromRGB(242, 156, 174), f = Color3.fromRGB(206, 112, 134),
+	J = Color3.fromRGB(192, 124, 38), j = Color3.fromRGB(142, 84, 20), Y = Color3.fromRGB(242, 212, 92),
+	H = Color3.fromRGB(214, 154, 64), h = Color3.fromRGB(164, 108, 38), M = Color3.fromRGB(128, 112, 48),
+	m = Color3.fromRGB(92, 80, 32), E = Color3.fromRGB(186, 198, 68), Z = Color3.fromRGB(226, 208, 178),
+	z = Color3.fromRGB(142, 102, 66), K = Color3.fromRGB(235, 112, 32), k = Color3.fromRGB(188, 76, 18),
+	B = Color3.fromRGB(132, 72, 34), b = Color3.fromRGB(86, 44, 18), L = Color3.fromRGB(186, 122, 68),
+	N = Color3.fromRGB(138, 98, 56), n = Color3.fromRGB(78, 52, 26),
+}
+
+local MUSHROOM_SPRITES = {
+	DeathCap = {
+		"................",".....OOOOOO.....","...OODDDDDDOO...","..ODDDDDDDDDDO..",
+		"..OddddddddddO..","...OOOOOOOOOO...","......OWWSO.....",".....OOWWSOO....",
+		"......OWWSO.....","......OWWSO.....",".....OWWWWSO....","....GOWWWWSOG...",
+		"...GGGOOOOOGGG..","................","................","................",
+	},
+	FlyAgaric = {
+		"................",".....OOOOOO.....","...OORRWWRROO...","..ORRRRRRRRRRO..",
+		".ORRWWWRRRWWRRO.",".ORRRRRRRRRRRRO.","ORWWRRRRRRRWWRRO","OrrrrrrrrrrrrrrO",
+		".OOOOOOOOOOOOOO.",".....OWWWWO.....","....OWWWWWWO....",".....OWWWSO.....",
+		".....OWWWSO.....","....GOWWWSOG....","...GGGOOOOGGG...","................",
+	},
+	Russula = {
+		"................","....OOOOOOOO....","..OOPPPPPPPPOO..",".OPPPPPPPPPPPPO.",
+		".OppppppppppppO.","..OOOOOOOOOOOO..",".....OWWWWO.....",".....OWWWSO.....",
+		".....OWWWSO.....",".....OWWWSO.....",".....OWWWSO.....","....GOWWWSOG....",
+		"...GGGOOOOGGG...","................","................","................",
+	},
+	SlipperyJack = {
+		"................",".....OOOOOO.....","...OOJJJJJJOO...","..OJJJJJJJJJJO..",
+		".OJJJJJJJJJJJJO.",".OjjjjjjjjjjjjO.","..OOOOOOOOOOOO..",".....OYYYYO.....",
+		"....OOYYYYOO....",".....OYWWYO.....",".....OYWWYO.....","....GOYWWYOG....",
+		"...GGGOOOOGGG...","................","................","................",
+	},
+	MossBolete = {
+		"................",".....OOOOOO.....","...OOMMMMMMOO...","..OMMMMMMMMMMO..",
+		".OMMMMMMMMMMMMO.",".OEEEEEEEEEEEEO.","..OOOOOOOOOOOO..",".....OYYYYO.....",
+		".....OYWWYO.....",".....OYWWYO.....",".....OYWWYO.....","....GOYWWYOG....",
+		"...GGGOOOOGGG...","................","................","................",
+	},
+	Parasol = {
+		"................","....OOOOOOOO....","..OOZZzzzzZZOO..",".OZZzzZZZZzzZZO.",
+		"OzzzzzzzzzzzzzzO",".OOOOOOOOOOOOOO.","......OWWSO.....",".....OOzzOO.....",
+		"......OWWSO.....","......OWWSO.....","......OWWSO.....",".....OWWWWSO....",
+		"....GOWWWWSOG...","...GGGOOOOGGG..","................","................",
+	},
+	HoneyFungus = {
+		"................","......OOOO......","....OOHHHHOO....","..OOOHhhhhHOO...",
+		".OHHHOOOOOOHHO..",".OhhHOOWSOOhhO..","..OO..OWSO..OO..","..OWSOOWSOOWSO..",
+		"..OWSOOWSOOWSO..","...OOOOOOOOOO...","..GGGGGGGGGGGG..","................",
+		"................","................","................","................",
+	},
+	SaffronCap = {
+		"................","....OOOOOOOO....","..OOKKkkkkKKOO..",".OKKkkkkkkkkKKO.",
+		".OkkkkkkkkkkkkO.","..OOOOOOOOOOOO..",".....OKKKkO.....",".....OKKKkO.....",
+		".....OKKKkO.....",".....OKKKkO.....","....GOKKKkOG....","...GGGOOOOGGG...",
+		"................","................","................","................",
+	},
+	WoollyMilkcap = {
+		"................","....OOOOOOOO....","..OOFFffffFFOO..",".OFFffffffffFFO.",
+		".OffffffffffffO.","..OOOOOOOOOOOO..",".....OWWWSO.....",".....OWWWSO.....",
+		".....OWWWSO.....",".....OWWWSO.....","....GOWWWSOG....","...GGGOOOOGGG...",
+		"................","................","................","................",
+	},
+	WhiteMilkcap = {
+		"................","...OOOOOOOOOO...",".OOWWWWWWWWWWOO.","OWWWSSSSSSSSWWWO",
+		".OSSSSSSSSSSSSO.","..OOOOOOOOOOOO..","....OWWWWWWO....","....OWWWWWSO....",
+		"....OWWWWWSO....","....OWWWWWSO....","...GOWWWWWSOG...","..GGGOOOOOOGGG..",
+		"................","................","................","................",
+	},
+	Porcini = {
+		"................","....OOOOOOOO....","..OOBBLLLLBBOO..",".OBBBBBBBBBBBBO.",
+		"OBBBBBBBBBBBBBBO","ObbbbbbbbbbbbbbO",".OOOOOOOOOOOOOO.","....OWWWWWWO....",
+		"...OWWWWWWWSO...","...OWWWWWWWSO...","...OWWWWWWWSO...","....OWWWWWWO....",
+		"....GOOOOOOG....","...GGGGGGGGGG...","................","................",
+	},
+	Morel = {
+		"................","......OOOO......",".....ONnnNO.....","....ONnNNnNO....",
+			"...ONnNnNnNNO...","...ONNnNnNnNO...","....ONnNNnNO....",".....OOOOOO.....",
+		".....OWWWSO.....",".....OWWWSO.....",".....OWWWSO.....","....GOWWWSOG....",
+		"...GGGOOOOGGG...","................","................","................",
+	},
+}
+local function renderPixelSprite(parent, spriteKey)
+	local rows = MUSHROOM_SPRITES[spriteKey]
+	if not rows then return end
+	local pxSize = isMobile and 2 or 3
+	local holder = Instance.new("Frame")
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Position = UDim2.new(0.5, 0, 0.5, 2)
+	holder.Size = UDim2.fromOffset(16 * pxSize, 16 * pxSize)
+	holder.BackgroundTransparency = 1
+	holder.ZIndex = 4
+	holder.Parent = parent
+	for y = 1, 16 do
+		local row = rows[y]
+		for x = 1, 16 do
+			local ch = string.sub(row, x, x)
+			local col = SPRITE_PALETTE[ch]
+			if col then
+				local px = Instance.new("Frame")
+				px.Position = UDim2.fromOffset((x - 1) * pxSize, (y - 1) * pxSize)
+				px.Size = UDim2.fromOffset(pxSize, pxSize)
+				px.BackgroundColor3 = col
+				px.BorderSizePixel = 0
+				px.ZIndex = 4
+				px.Parent = holder
+			end
+		end
+	end
+end
+local function styleVoxelText(label, isHeader)
+	label.Font = isHeader and Enum.Font.GothamBlack or Enum.Font.GothamBold
+	label.ZIndex = math.max(label.ZIndex, 5)
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = OUTLINE
+	stroke.Thickness = isHeader and (isMobile and 1.6 or 2.1) or 1.3
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Parent = label
+	local shadow = Instance.new("TextLabel")
+	shadow.Name = "VoxelShadow"
+	shadow.BackgroundTransparency = 1
+	shadow.Position = UDim2.fromOffset(0, 2)
+	shadow.Size = UDim2.fromScale(1, 1)
+	shadow.Font = label.Font
+	shadow.TextSize = label.TextSize
+	shadow.TextXAlignment = label.TextXAlignment
+	shadow.TextYAlignment = label.TextYAlignment
+	shadow.TextColor3 = OUTLINE
+	shadow.TextTransparency = 0.2
+	shadow.Text = label.Text
+	shadow.ZIndex = label.ZIndex - 1
+	shadow.Parent = label
+	label:GetPropertyChangedSignal("Text"):Connect(function()
+		shadow.Text = label.Text
+	end)
+	label:GetPropertyChangedSignal("TextTransparency"):Connect(function()
+		shadow.TextTransparency = math.clamp(label.TextTransparency + 0.2, 0, 1)
+		stroke.Transparency = label.TextTransparency
+	end)
+end
+local function addVoxelBevel(parent, lightCol, darkCol, bottomSize)
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 3)
+	top.BackgroundColor3 = lightCol or WOOD_LIGHT
+	top.BorderSizePixel = 0
+	top.ZIndex = parent.ZIndex + 1
+	top.Parent = parent
+	local left = Instance.new("Frame")
+	left.Size = UDim2.new(0, 3, 1, 0)
+	left.BackgroundColor3 = lightCol or WOOD_LIGHT
+	left.BorderSizePixel = 0
+	left.ZIndex = parent.ZIndex + 1
+	left.Parent = parent
+	local bottom = Instance.new("Frame")
+	bottom.AnchorPoint = Vector2.new(0, 1)
+	bottom.Position = UDim2.fromScale(0, 1)
+	bottom.Size = UDim2.new(1, 0, 0, bottomSize or 4)
+	bottom.BackgroundColor3 = darkCol or WOOD_DARK
+	bottom.BorderSizePixel = 0
+	bottom.ZIndex = parent.ZIndex + 1
+	bottom.Parent = parent
+	local right = Instance.new("Frame")
+	right.AnchorPoint = Vector2.new(1, 0)
+	right.Position = UDim2.fromScale(1, 0)
+	right.Size = UDim2.new(0, 3, 1, 0)
+	right.BackgroundColor3 = darkCol or WOOD_DARK
+	right.BorderSizePixel = 0
+	right.ZIndex = parent.ZIndex + 1
+	right.Parent = parent
+	return top, left, bottom, right
+end
+local gui = Instance.new("ScreenGui")
+gui.Name = "BackpackGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 45
+gui.Parent = playerGui
+-- Кнопка BAG (на мобиле компактнее, чтобы не мешать стикам)
+local bagOuter = Instance.new("Frame")
+bagOuter.Name = "BagButtonFrame"
+bagOuter.AnchorPoint = Vector2.new(0.5, 1)
+bagOuter.Position = isMobile and UDim2.new(0.5, -72, 1, -12) or UDim2.new(0.5, -96, 1, -18)
+bagOuter.Size = isMobile and UDim2.fromOffset(136, 40) or UDim2.fromOffset(192, 48)
+bagOuter.BackgroundColor3 = OUTLINE
+bagOuter.BorderSizePixel = 0
+bagOuter.Parent = gui
+local bagBtn = Instance.new("TextButton")
+bagBtn.Name = "BagButton"
+bagBtn.Position = UDim2.fromOffset(3, 3)
+bagBtn.Size = UDim2.new(1, -6, 1, -6)
+bagBtn.BackgroundColor3 = WOOD_MAIN
+bagBtn.BorderSizePixel = 0
+bagBtn.AutoButtonColor = false
+bagBtn.TextColor3 = TEXT_MAIN
+bagBtn.TextSize = isMobile and 13 or 15
+bagBtn.ZIndex = 2
+bagBtn.Parent = bagOuter
+styleVoxelText(bagBtn, true)
+local bagTop, bagLeft = addVoxelBevel(bagBtn, WOOD_LIGHT, WOOD_DARK, 4)
+-- Главное окно рюкзака (адаптивное под мобилу)
+local OPEN_POS = isMobile and UDim2.fromScale(0.5, 0.44) or UDim2.fromScale(0.5, 0.5)
+local CLOSED_POS = isMobile and UDim2.new(0.5, 0, 0.44, 18) or UDim2.new(0.5, 0, 0.5, 20)
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "Window"
+mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+mainFrame.Position = OPEN_POS
+mainFrame.Size = isMobile and UDim2.fromOffset(396, 256) or UDim2.fromOffset(486, 412)
+mainFrame.BackgroundColor3 = OUTLINE
+mainFrame.BorderSizePixel = 0
+mainFrame.Visible = false
+mainFrame.Parent = gui
+local winScale = Instance.new("UIScale")
+winScale.Scale = 1
+winScale.Parent = mainFrame
+local innerWin = Instance.new("Frame")
+innerWin.Position = UDim2.fromOffset(4, 4)
+innerWin.Size = UDim2.new(1, -8, 1, -8)
+innerWin.BackgroundColor3 = WOOD_MAIN
+innerWin.BorderSizePixel = 0
+innerWin.ZIndex = 2
+innerWin.Parent = mainFrame
+addVoxelBevel(innerWin, WOOD_LIGHT, WOOD_DARK, 5)
+local topBarH = isMobile and 44 or 56
+local topBar = Instance.new("Frame")
+topBar.Position = UDim2.fromOffset(8, 8)
+topBar.Size = UDim2.new(1, -16, 0, topBarH)
+topBar.BackgroundColor3 = SLOT_BG
+topBar.BorderSizePixel = 0
+topBar.ZIndex = 3
+topBar.Parent = innerWin
+addVoxelBevel(topBar, WOOD_DARK, WOOD_LIGHT, 3)
+local header = Instance.new("TextLabel")
+header.Position = UDim2.fromOffset(12, isMobile and 4 or 6)
+header.Size = UDim2.new(1, -56, 0, isMobile and 18 or 24)
+header.BackgroundTransparency = 1
+header.TextXAlignment = Enum.TextXAlignment.Left
+header.TextColor3 = TEXT_MAIN
+header.TextSize = isMobile and 15 or 18
+header.ZIndex = 5
+header.Parent = topBar
+styleVoxelText(header, true)
+local capLabel = Instance.new("TextLabel")
+capLabel.Position = UDim2.fromOffset(12, isMobile and 23 or 31)
+capLabel.Size = UDim2.new(1, -56, 0, 16)
+capLabel.BackgroundTransparency = 1
+capLabel.TextXAlignment = Enum.TextXAlignment.Left
+capLabel.TextColor3 = TEXT_GOLD
+capLabel.TextSize = isMobile and 11 or 13
+capLabel.ZIndex = 5
+capLabel.Parent = topBar
+styleVoxelText(capLabel, false)
+local closeOuter = Instance.new("Frame")
+closeOuter.AnchorPoint = Vector2.new(1, 0.5)
+closeOuter.Position = UDim2.new(1, -8, 0.5, 0)
+closeOuter.Size = isMobile and UDim2.fromOffset(30, 30) or UDim2.fromOffset(36, 36)
+closeOuter.BackgroundColor3 = OUTLINE
+closeOuter.BorderSizePixel = 0
+closeOuter.ZIndex = 4
+closeOuter.Parent = topBar
+local closeBtn = Instance.new("TextButton")
+closeBtn.Position = UDim2.fromOffset(2, 2)
+closeBtn.Size = UDim2.new(1, -4, 1, -4)
+closeBtn.BackgroundColor3 = Color3.fromRGB(195, 58, 48)
+closeBtn.BorderSizePixel = 0
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.TextSize = isMobile and 14 or 16
+closeBtn.ZIndex = 5
+closeBtn.Parent = closeOuter
+styleVoxelText(closeBtn, true)
+addVoxelBevel(closeBtn, Color3.fromRGB(235, 100, 90), Color3.fromRGB(125, 30, 25), 3)
+local listFrame = Instance.new("ScrollingFrame")
+listFrame.Position = UDim2.fromOffset(10, topBarH + 14)
+listFrame.Size = UDim2.new(1, -20, 1, -(topBarH + 22))
+listFrame.BackgroundTransparency = 1
+listFrame.BorderSizePixel = 0
+listFrame.ScrollBarThickness = 6
+listFrame.ScrollBarImageColor3 = WOOD_LIGHT
+listFrame.ScrollingDirection = Enum.ScrollingDirection.Y
+listFrame.ScrollingEnabled = true
+listFrame.CanvasSize = UDim2.fromOffset(0, 0)
+listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+listFrame.ZIndex = 3
+listFrame.Parent = innerWin
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, isMobile and 6 or 8)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = listFrame
+local emptyLabel = Instance.new("TextLabel")
+emptyLabel.Name = "EmptyLabel"
+emptyLabel.Position = UDim2.fromOffset(10, topBarH + 14)
+emptyLabel.Size = UDim2.new(1, -20, 1, -(topBarH + 22))
+emptyLabel.BackgroundTransparency = 1
+emptyLabel.TextColor3 = TEXT_SUB
+emptyLabel.TextSize = isMobile and 14 or 16
+emptyLabel.Visible = false
+emptyLabel.ZIndex = 5
+emptyLabel.Parent = innerWin
+styleVoxelText(emptyLabel, true)
+local cardUI = {}
+local order = {
+	"DeathCap", "FlyAgaric", "Russula", "SlipperyJack",
+	"MossBolete", "Parasol", "HoneyFungus", "SaffronCap",
+	"WoollyMilkcap", "WhiteMilkcap", "Porcini", "Morel",
+}
+local function updateEmptyState()
+	local anyVisible = false
+	for _, ui in cardUI do
+		if ui.CardOuter.Visible then
+			anyVisible = true
+			break
+		end
+	end
+	emptyLabel.Visible = not anyVisible
+end
+for idx, id in order do
+	local baseMeta = LOCALE.EN.Mushrooms[id]
+	local rStyle = RARITY_STYLES[baseMeta.RarityKey]
+	local cardOuter = Instance.new("Frame")
+	cardOuter.LayoutOrder = idx
+	cardOuter.Size = UDim2.new(1, -10, 0, isMobile and 64 or 82)
+	cardOuter.BackgroundColor3 = OUTLINE
+	cardOuter.BorderSizePixel = 0
+	cardOuter.Visible = false
+	cardOuter.ZIndex = 3
+	cardOuter.Parent = listFrame
+	local card = Instance.new("Frame")
+	card.Position = UDim2.fromOffset(3, 3)
+	card.Size = UDim2.new(1, -6, 1, -6)
+	card.BackgroundColor3 = SLOT_BG
+	card.BorderSizePixel = 0
+	card.ZIndex = 3
+	card.Parent = cardOuter
+	addVoxelBevel(card, WOOD_LIGHT, WOOD_DARK, 4)
+	local iconSize = isMobile and 44 or 58
+	local iconOuter = Instance.new("Frame")
+	iconOuter.Position = UDim2.fromOffset(8, isMobile and 7 or 9)
+	iconOuter.Size = UDim2.fromOffset(iconSize, iconSize)
+	iconOuter.BackgroundColor3 = OUTLINE
+	iconOuter.BorderSizePixel = 0
+	iconOuter.ZIndex = 4
+	iconOuter.Parent = card
+	local icon = Instance.new("Frame")
+	icon.Position = UDim2.fromOffset(2, 2)
+	icon.Size = UDim2.new(1, -4, 1, -4)
+	icon.BackgroundColor3 = SLOT_INNER
+	icon.BorderSizePixel = 0
+	icon.ZIndex = 4
+	icon.Parent = iconOuter
+	addVoxelBevel(icon, rStyle.BorderLight, rStyle.BorderDark, 3)
+	renderPixelSprite(icon, id)
+	local textLeft = isMobile and 60 or 78
+	local nameLbl = Instance.new("TextLabel")
+	nameLbl.Position = UDim2.fromOffset(textLeft, isMobile and 8 or 13)
+	nameLbl.Size = UDim2.new(0.55, 0, 0, 20)
+	nameLbl.BackgroundTransparency = 1
+	nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+	nameLbl.TextColor3 = TEXT_MAIN
+	nameLbl.TextSize = isMobile and 13 or 15
+	nameLbl.ZIndex = 5
+	nameLbl.Parent = card
+	styleVoxelText(nameLbl, true)
+	local descLbl = Instance.new("TextLabel")
+	descLbl.Position = UDim2.fromOffset(textLeft, isMobile and 30 or 39)
+	descLbl.Size = UDim2.new(0.66, 0, 0, 18)
+	descLbl.BackgroundTransparency = 1
+	descLbl.TextXAlignment = Enum.TextXAlignment.Left
+	descLbl.TextColor3 = rStyle.Text
+	descLbl.TextSize = isMobile and 10 or 12
+	descLbl.ZIndex = 5
+	descLbl.Parent = card
+	styleVoxelText(descLbl, false)
+	local countLbl = Instance.new("TextLabel")
+	countLbl.AnchorPoint = Vector2.new(1, 0.5)
+	countLbl.Position = UDim2.new(1, -12, 0.5, 0)
+	countLbl.Size = UDim2.fromOffset(64, 34)
+	countLbl.BackgroundTransparency = 1
+	countLbl.Text = "x0"
+	countLbl.TextXAlignment = Enum.TextXAlignment.Right
+	countLbl.TextColor3 = TEXT_MAIN
+	countLbl.TextSize = isMobile and 18 or 22
+	countLbl.ZIndex = 5
+	countLbl.Parent = card
+	styleVoxelText(countLbl, true)
+	cardUI[id] = {
+		CardOuter = cardOuter,
+		NameLabel = nameLbl,
+		DescLabel = descLbl,
+		CountLabel = countLbl,
+	}
+	task.spawn(function()
+		local itemVal = invFolder:WaitForChild(id, 15)
+		if itemVal and itemVal:IsA("IntValue") then
+			local function applyAmount(amount)
+				countLbl.Text = "x" .. amount
+				cardOuter.Visible = (amount > 0)
+				updateEmptyState()
+			end
+			applyAmount(itemVal.Value)
+			itemVal.Changed:Connect(applyAmount)
+		end
+	end)
+end
+local function refreshAllText()
+	local dict = LOCALE[getLang()]
+	local cur = totalMushrooms.Value
+	local cap = maxCap.Value
+	bagBtn.Text = string.format(dict.BagBtn, cur, cap)
+	header.Text = dict.Title
+	capLabel.Text = string.format(dict.Capacity, cur, cap)
+	emptyLabel.Text = dict.EmptyText
+	if cur >= cap then
+		bagBtn.BackgroundColor3 = Color3.fromRGB(165, 45, 38)
+		bagTop.BackgroundColor3 = FULL_ALERT
+		bagLeft.BackgroundColor3 = FULL_ALERT
+	else
+		bagBtn.BackgroundColor3 = WOOD_MAIN
+		bagTop.BackgroundColor3 = WOOD_LIGHT
+		bagLeft.BackgroundColor3 = WOOD_LIGHT
+	end
+	for id, ui in cardUI do
+		local m = dict.Mushrooms[id]
+		ui.NameLabel.Text = m.Name
+		if id == "DeathCap" then
+			ui.DescLabel.Text = string.format(dict.PoisonFormat, m.Rarity)
+		else
+			ui.DescLabel.Text = string.format(dict.ValueFormat, m.Rarity, m.Price, m.Exp)
+		end
+	end
+	updateEmptyState()
+end
+totalMushrooms.Changed:Connect(refreshAllText)
+maxCap.Changed:Connect(refreshAllText)
+player:GetAttributeChangedSignal("Language"):Connect(refreshAllText)
+refreshAllText()
+local isOpen = false
+local scaleTween: Tween? = nil
+local posTween: Tween? = nil
+local function cancelWindowTweens()
+	if scaleTween then scaleTween:Cancel() scaleTween = nil end
+	if posTween then posTween:Cancel() posTween = nil end
+end
+local function setWindowOpen(targetState: boolean)
+	if isOpen == targetState then return end
+	isOpen = targetState
+	cancelWindowTweens()
+	if isOpen then
+		for _, sg in ipairs(playerGui:GetChildren()) do
+			if sg:IsA("ScreenGui") and sg ~= gui then
+				for _, obj in ipairs(sg:GetChildren()) do
+					if obj:IsA("Frame") and obj.Visible and obj.AbsoluteSize.Y > 140 then
+						obj.Visible = false
+					end
+				end
+			end
+		end
+		if not mainFrame.Visible then
+			winScale.Scale = 0.92
+			mainFrame.Position = CLOSED_POS
+			mainFrame.Visible = true
+		end
+		local openInfo = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		scaleTween = TweenService:Create(winScale, openInfo, { Scale = 1 })
+		posTween = TweenService:Create(mainFrame, openInfo, { Position = OPEN_POS })
+		scaleTween:Play()
+		posTween:Play()
+	else
+		local closeInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		scaleTween = TweenService:Create(winScale, closeInfo, { Scale = 0.92 })
+		posTween = TweenService:Create(mainFrame, closeInfo, { Position = CLOSED_POS })
+		scaleTween:Play()
+		posTween:Play()
+		local closingRef = scaleTween
+		closingRef.Completed:Connect(function(playbackState)
+			if playbackState == Enum.PlaybackState.Completed and not isOpen then
+				mainFrame.Visible = false
+			end
+		end)
+	end
+end
+local function toggleWindow()
+	setWindowOpen(not isOpen)
+end
+bagBtn.MouseEnter:Connect(function()
+	if totalMushrooms.Value < maxCap.Value then
+		bagBtn.BackgroundColor3 = WOOD_HOVER
+	end
+end)
+bagBtn.MouseLeave:Connect(function()
+	refreshAllText()
+end)
+bagBtn.MouseButton1Click:Connect(toggleWindow)
+closeBtn.MouseButton1Click:Connect(function()
+	setWindowOpen(false)
+end)
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if input.KeyCode == Enum.KeyCode.B then
+		toggleWindow()
+	elseif input.KeyCode == Enum.KeyCode.Escape and isOpen then
+		setWindowOpen(false)
+	end
+end)
+local invEvents = ReplicatedStorage:WaitForChild("InventoryEvents")
+local notifyEvent = invEvents:WaitForChild("InventoryNotify")
+local TOAST_TRANSLATIONS = {
+	["Death Cap"]        = "Бледная поганка",
+	["Fly Agaric"]       = "Мухомор",
+	["Russula"]          = "Сыроежка",
+	["Slippery Jack"]    = "Маслёнок",
+	["Moss Bolete"]      = "Моховик",
+	["Parasol"]          = "Зонтик",
+	["Honey Fungus"]     = "Опёнок",
+	["Saffron Milk Cap"] = "Рыжик",
+	["Woolly Milkcap"]   = "Волнушка",
+	["White Milkcap"]    = "Груздь",
+	["Porcini"]          = "Белый гриб",
+	["Morel"]            = "Сморчок",
+}
+notifyEvent.OnClientEvent:Connect(function(text, color)
+	local displayText = text
+	if getLang() == "RU" then
+		if string.find(displayText, "Backpack is full!") then
+			displayText = string.gsub(displayText, "Backpack is full!", "Рюкзак переполнен!")
+		end
+		for enName, ruName in TOAST_TRANSLATIONS do
+			displayText = string.gsub(displayText, enName, ruName)
+		end
+	end
+	local toastOuter = Instance.new("Frame")
+	toastOuter.AnchorPoint = Vector2.new(0.5, 1)
+	toastOuter.Position = UDim2.new(0.5, 0, 1, isMobile and -64 or -76)
+	toastOuter.Size = UDim2.fromOffset(isMobile and 270 or 330, 36)
+	toastOuter.BackgroundColor3 = OUTLINE
+	toastOuter.BorderSizePixel = 0
+	toastOuter.ZIndex = 10
+	toastOuter.Parent = gui
+	local toast = Instance.new("TextLabel")
+	toast.Position = UDim2.fromOffset(3, 3)
+	toast.Size = UDim2.new(1, -6, 1, -6)
+	toast.BackgroundColor3 = SLOT_BG
+	toast.BorderSizePixel = 0
+	toast.Text = string.upper(displayText)
+	toast.TextColor3 = color or TEXT_MAIN
+	toast.TextSize = isMobile and 12 or 14
+	toast.ZIndex = 11
+	toast.Parent = toastOuter
+	styleVoxelText(toast, false)
+	TweenService:Create(toastOuter, TweenInfo.new(1.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Position = UDim2.new(0.5, 0, 1, isMobile and -98 or -114),
+		BackgroundTransparency = 1,
+	}):Play()
+	TweenService:Create(toast, TweenInfo.new(1.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		TextTransparency = 1,
+		BackgroundTransparency = 1,
+	}):Play()
+	task.delay(1.15, function()
+		toastOuter:Destroy()
+	end)
+end)
+ProximityPromptService.PromptShown:Connect(function(prompt)
+	local stem = prompt.Parent
+	local model = stem and stem.Parent
+	if not model or model.Name ~= "ActiveMushroom" then return end
+	local isRU = (player:GetAttribute("Language") == "RU")
+	local nameEN = model:GetAttribute("NameEN") or "Mushroom"
+	local nameRU = model:GetAttribute("NameRU") or "Гриб"
+	local baseXp = tonumber(model:GetAttribute("BaseXP")) or 0
+	local xpSign = baseXp >= 0 and "+" or ""
+	if isRU then
+		prompt.ActionText = "Собрать"
+		prompt.ObjectText = string.format("%s (%s%d XP)", tostring(nameRU), xpSign, baseXp)
+	else
+		prompt.ActionText = "Harvest"
+		prompt.ObjectText = string.format("%s (%s%d XP)", tostring(nameEN), xpSign, baseXp)
+	end
+end)
+
+--- PATH: StarterGui.SellNotificationClient (LocalScript) ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local sellNotifyEvent = ReplicatedStorage:WaitForChild("SellNotifyEvent")
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "NotifyGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+-- Локальный перевод таблички и кнопки E у скупщика под выбранный язык
+local function updateBuyerLocalization()
+	local isRU = (player:GetAttribute("Language") == "RU")
+	local npc = Workspace:FindFirstChild("MushroomBuyer")
+	if not npc then return end
+
+	local billboard = npc:FindFirstChild("BuyerNameTag", true)
+	if billboard then
+		local title = billboard:FindFirstChild("Title")
+		local sub = billboard:FindFirstChild("Subtitle")
+		if title then
+			title.Text = isRU and "СКУПЩИК ГРИБОВ" or "MUSHROOM BUYER"
+		end
+		if sub then
+			sub.Text = isRU and "[ Продать урожай ]" or "[ Sell Your Harvest ]"
+		end
+	end
+
+	local prompt = npc:FindFirstChild("BuyerPrompt", true)
+	if prompt then
+		prompt.ObjectText = isRU and "Скупщик грибов" or "Mushroom Buyer"
+		prompt.ActionText = isRU and "Продать корзину" or "Sell Basket"
+	end
+end
+
+player:GetAttributeChangedSignal("Language"):Connect(updateBuyerLocalization)
+task.spawn(function()
+	Workspace:WaitForChild("MushroomBuyer", 10)
+	task.wait(0.2)
+	updateBuyerLocalization()
+end)
+
+-- Всплывающий баннер при продаже
+sellNotifyEvent.OnClientEvent:Connect(function(success, message)
+	local banner = Instance.new("TextLabel")
+	banner.AnchorPoint = Vector2.new(0.5, 0.5)
+	banner.Position = UDim2.fromScale(0.5, 0.72)
+	banner.Size = UDim2.fromOffset(360, 46)
+	banner.BackgroundColor3 = success and Color3.fromRGB(45, 36, 28) or Color3.fromRGB(65, 28, 28)
+	banner.BackgroundTransparency = 0.15
+	banner.Text = message
+	banner.TextColor3 = success and Color3.fromRGB(255, 215, 100) or Color3.fromRGB(255, 140, 140)
+	banner.TextSize = 19
+	banner.Font = Enum.Font.GothamBlack
+	banner.Parent = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = banner
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = success and Color3.fromRGB(235, 165, 65) or Color3.fromRGB(200, 75, 75)
+	stroke.Thickness = 2
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = banner
+
+	TweenService:Create(banner, TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Position = UDim2.fromScale(0.5, 0.65),
+	}):Play()
+
+	task.wait(1.0)
+	local fade = TweenService:Create(banner, TweenInfo.new(0.4), {
+		BackgroundTransparency = 1,
+		TextTransparency = 1,
+	})
+	TweenService:Create(stroke, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+	fade:Play()
+	fade.Completed:Wait()
+	banner:Destroy()
+end)
+
+
+
+--- PATH: StarterGui.LobbyReturnClient (LocalScript) ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local returnEvent = ReplicatedStorage:WaitForChild("ReturnToLobbyEvent")
+
+local isTeleporting = false
+local isConfirmOpen = false
+local canShowButton = false
+
+-- Единая тёплая воксельная палитра
+local OUTLINE     = Color3.fromRGB(22, 16, 12)
+local WOOD_MAIN   = Color3.fromRGB(78, 56, 38)
+local WOOD_HOVER  = Color3.fromRGB(96, 70, 48)
+local WOOD_LIGHT  = Color3.fromRGB(115, 85, 58)
+local WOOD_DARK   = Color3.fromRGB(48, 34, 23)
+local SLOT_BG     = Color3.fromRGB(44, 32, 22)
+local SLOT_INNER  = Color3.fromRGB(34, 24, 17)
+local TEXT_MAIN   = Color3.fromRGB(255, 248, 232)
+local TEXT_SUB    = Color3.fromRGB(205, 185, 155)
+local TEXT_GOLD   = Color3.fromRGB(255, 212, 82)
+local GREEN_MAIN  = Color3.fromRGB(68, 162, 62)
+local GREEN_HOVER = Color3.fromRGB(82, 184, 74)
+local GREEN_LIGHT = Color3.fromRGB(115, 215, 95)
+local GREEN_DARK  = Color3.fromRGB(38, 98, 36)
+
+local function styleVoxelText(label, isHeader)
+	label.Font = isHeader and Enum.Font.GothamBlack or Enum.Font.GothamBold
+	label.ZIndex = math.max(label.ZIndex, 4)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = OUTLINE
+	stroke.Thickness = isHeader and 2.1 or 1.5
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Parent = label
+
+	local shadow = Instance.new("TextLabel")
+	shadow.Name = "VoxelShadow"
+	shadow.BackgroundTransparency = 1
+	shadow.Position = UDim2.fromOffset(0, 2)
+	shadow.Size = UDim2.fromScale(1, 1)
+	shadow.Font = label.Font
+	shadow.TextSize = label.TextSize
+	shadow.TextXAlignment = label.TextXAlignment
+	shadow.TextYAlignment = label.TextYAlignment
+	shadow.TextColor3 = OUTLINE
+	shadow.TextTransparency = 0.2
+	shadow.Text = label.Text
+	shadow.ZIndex = label.ZIndex - 1
+	shadow.Parent = label
+
+	label:GetPropertyChangedSignal("Text"):Connect(function()
+		shadow.Text = label.Text
+	end)
+end
+
+local function addVoxelBevel(parent, lightCol, darkCol, bottomSize)
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 3)
+	top.BackgroundColor3 = lightCol or WOOD_LIGHT
+	top.BorderSizePixel = 0
+	top.ZIndex = parent.ZIndex + 1
+	top.Parent = parent
+
+	local left = Instance.new("Frame")
+	left.Size = UDim2.new(0, 3, 1, 0)
+	left.BackgroundColor3 = lightCol or WOOD_LIGHT
+	left.BorderSizePixel = 0
+	left.ZIndex = parent.ZIndex + 1
+	left.Parent = parent
+
+	local bottom = Instance.new("Frame")
+	bottom.AnchorPoint = Vector2.new(0, 1)
+	bottom.Position = UDim2.fromScale(0, 1)
+	bottom.Size = UDim2.new(1, 0, 0, bottomSize or 4)
+	bottom.BackgroundColor3 = darkCol or WOOD_DARK
+	bottom.BorderSizePixel = 0
+	bottom.ZIndex = parent.ZIndex + 1
+	bottom.Parent = parent
+
+	local right = Instance.new("Frame")
+	right.AnchorPoint = Vector2.new(1, 0)
+	right.Position = UDim2.fromScale(1, 0)
+	right.Size = UDim2.new(0, 3, 1, 0)
+	right.BackgroundColor3 = darkCol or WOOD_DARK
+	right.BorderSizePixel = 0
+	right.ZIndex = parent.ZIndex + 1
+	right.Parent = parent
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "LobbyReturnGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 25
+screenGui.Parent = playerGui
+
+-- Воксельная кнопка в левом нижнем углу (выровнена по высоте с BAG)
+local returnOuter = Instance.new("Frame")
+returnOuter.Name = "ReturnLobbyFrame"
+returnOuter.Size = UDim2.fromOffset(164, 48)
+returnOuter.Position = UDim2.new(0, 22, 1, -18)
+returnOuter.AnchorPoint = Vector2.new(0, 1)
+returnOuter.BackgroundColor3 = OUTLINE
+returnOuter.BorderSizePixel = 0
+returnOuter.Visible = false
+returnOuter.Parent = screenGui
+
+local returnButton = Instance.new("TextButton")
+returnButton.Name = "ReturnLobbyButton"
+returnButton.Position = UDim2.fromOffset(3, 3)
+returnButton.Size = UDim2.new(1, -6, 1, -6)
+returnButton.BackgroundColor3 = WOOD_MAIN
+returnButton.BorderSizePixel = 0
+returnButton.AutoButtonColor = false
+returnButton.TextSize = 14
+returnButton.TextColor3 = TEXT_MAIN
+returnButton.ZIndex = 2
+returnButton.Parent = returnOuter
+styleVoxelText(returnButton, true)
+addVoxelBevel(returnButton, WOOD_LIGHT, WOOD_DARK, 4)
+
+-- Затемнение фона под окном подтверждения
+local modalOverlay = Instance.new("Frame")
+modalOverlay.Name = "ConfirmOverlay"
+modalOverlay.Size = UDim2.fromScale(1, 1)
+modalOverlay.BackgroundColor3 = Color3.fromRGB(10, 8, 6)
+modalOverlay.BackgroundTransparency = 0.45
+modalOverlay.BorderSizePixel = 0
+modalOverlay.ZIndex = 40
+modalOverlay.Visible = false
+modalOverlay.Parent = screenGui
+
+-- Воксельная карточка подтверждения
+local dialogOuter = Instance.new("Frame")
+dialogOuter.Name = "ConfirmDialogOuter"
+dialogOuter.Size = UDim2.fromOffset(348, 174)
+dialogOuter.Position = UDim2.fromScale(0.5, 0.5)
+dialogOuter.AnchorPoint = Vector2.new(0.5, 0.5)
+dialogOuter.BackgroundColor3 = OUTLINE
+dialogOuter.BorderSizePixel = 0
+dialogOuter.ZIndex = 41
+dialogOuter.Parent = modalOverlay
+
+local dialogFrame = Instance.new("Frame")
+dialogFrame.Name = "ConfirmDialog"
+dialogFrame.Position = UDim2.fromOffset(4, 4)
+dialogFrame.Size = UDim2.new(1, -8, 1, -8)
+dialogFrame.BackgroundColor3 = WOOD_MAIN
+dialogFrame.BorderSizePixel = 0
+dialogFrame.ZIndex = 41
+dialogFrame.Parent = dialogOuter
+addVoxelBevel(dialogFrame, WOOD_LIGHT, WOOD_DARK, 5)
+
+-- Вдавленная подложка под текст вопроса
+local textBox = Instance.new("Frame")
+textBox.Position = UDim2.fromOffset(10, 10)
+textBox.Size = UDim2.new(1, -20, 0, 88)
+textBox.BackgroundColor3 = SLOT_BG
+textBox.BorderSizePixel = 0
+textBox.ZIndex = 42
+textBox.Parent = dialogFrame
+addVoxelBevel(textBox, WOOD_DARK, WOOD_LIGHT, 3)
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Name = "Title"
+titleLabel.Size = UDim2.new(1, -20, 0, 26)
+titleLabel.Position = UDim2.fromOffset(10, 10)
+titleLabel.BackgroundTransparency = 1
+titleLabel.TextSize = 16
+titleLabel.TextColor3 = TEXT_GOLD
+titleLabel.ZIndex = 44
+titleLabel.Parent = textBox
+styleVoxelText(titleLabel, true)
+
+local descLabel = Instance.new("TextLabel")
+descLabel.Name = "Description"
+descLabel.Size = UDim2.new(1, -20, 0, 40)
+descLabel.Position = UDim2.fromOffset(10, 38)
+descLabel.BackgroundTransparency = 1
+descLabel.TextSize = 13
+descLabel.TextColor3 = TEXT_SUB
+descLabel.TextWrapped = true
+descLabel.ZIndex = 44
+descLabel.Parent = textBox
+styleVoxelText(descLabel, false)
+
+-- Кнопка ДА (зелёная воксельная)
+local yesOuter = Instance.new("Frame")
+yesOuter.Size = UDim2.new(0.5, -14, 0, 46)
+yesOuter.Position = UDim2.new(0, 10, 1, -56)
+yesOuter.BackgroundColor3 = OUTLINE
+yesOuter.BorderSizePixel = 0
+yesOuter.ZIndex = 42
+yesOuter.Parent = dialogFrame
+
+local yesButton = Instance.new("TextButton")
+yesButton.Name = "YesButton"
+yesButton.Position = UDim2.fromOffset(2, 2)
+yesButton.Size = UDim2.new(1, -4, 1, -4)
+yesButton.BackgroundColor3 = GREEN_MAIN
+yesButton.BorderSizePixel = 0
+yesButton.AutoButtonColor = false
+yesButton.TextSize = 13
+yesButton.TextColor3 = TEXT_MAIN
+yesButton.ZIndex = 43
+yesButton.Parent = yesOuter
+styleVoxelText(yesButton, true)
+addVoxelBevel(yesButton, GREEN_LIGHT, GREEN_DARK, 4)
+
+-- Кнопка ОТМЕНА (тёмно-деревянная воксельная)
+local cancelOuter = Instance.new("Frame")
+cancelOuter.Size = UDim2.new(0.5, -14, 0, 46)
+cancelOuter.Position = UDim2.new(0.5, 4, 1, -56)
+cancelOuter.BackgroundColor3 = OUTLINE
+cancelOuter.BorderSizePixel = 0
+cancelOuter.ZIndex = 42
+cancelOuter.Parent = dialogFrame
+
+local cancelButton = Instance.new("TextButton")
+cancelButton.Name = "CancelButton"
+cancelButton.Position = UDim2.fromOffset(2, 2)
+cancelButton.Size = UDim2.new(1, -4, 1, -4)
+cancelButton.BackgroundColor3 = SLOT_INNER
+cancelButton.BorderSizePixel = 0
+cancelButton.AutoButtonColor = false
+cancelButton.TextSize = 13
+cancelButton.TextColor3 = TEXT_SUB
+cancelButton.ZIndex = 43
+cancelButton.Parent = cancelOuter
+styleVoxelText(cancelButton, true)
+addVoxelBevel(cancelButton, WOOD_LIGHT, WOOD_DARK, 4)
+
+-- Чёрный экран для перехода
+local fadeFrame = Instance.new("Frame")
+fadeFrame.Name = "TransitionFade"
+fadeFrame.Size = UDim2.fromScale(1, 1)
+fadeFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+fadeFrame.BackgroundTransparency = 1
+fadeFrame.BorderSizePixel = 0
+fadeFrame.ZIndex = 100
+fadeFrame.Visible = false
+fadeFrame.Parent = screenGui
+
+local function updateLanguage()
+	local lang = player:GetAttribute("Language") or "EN"
+	if lang == "RU" then
+		returnButton.Text = "В ЛОББИ [H]"
+		titleLabel.Text = "ВЕРНУТЬСЯ В ЛОББИ?"
+		descLabel.Text = "Все собранные грибы останутся в рюкзаке."
+		yesButton.Text = "ДА [ENTER]"
+		cancelButton.Text = "ОТМЕНА [H]"
+	else
+		returnButton.Text = "LOBBY [H]"
+		titleLabel.Text = "RETURN TO LOBBY?"
+		descLabel.Text = "Collected mushrooms will stay in your bag."
+		yesButton.Text = "YES [ENTER]"
+		cancelButton.Text = "CANCEL [H]"
+	end
+end
+
+updateLanguage()
+player:GetAttributeChangedSignal("Language"):Connect(updateLanguage)
+
+local function setConfirmOpen(state)
+	if isTeleporting or not canShowButton then
+		isConfirmOpen = false
+		modalOverlay.Visible = false
+		return
+	end
+	isConfirmOpen = state
+	modalOverlay.Visible = state
+end
+
+local function confirmAndTeleport()
+	if isTeleporting then return end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then return end
+
+	isTeleporting = true
+	isConfirmOpen = false
+	modalOverlay.Visible = false
+	returnOuter.Visible = false
+
+	fadeFrame.Visible = true
+	local fadeIn = TweenService:Create(fadeFrame, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		BackgroundTransparency = 0
+	})
+	fadeIn:Play()
+	fadeIn.Completed:Wait()
+
+	returnEvent:FireServer()
+	task.wait(0.45)
+
+	local fadeOut = TweenService:Create(fadeFrame, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+		BackgroundTransparency = 1
+	})
+	fadeOut:Play()
+		fadeOut.Completed:Wait()
+	fadeFrame.Visible = false
+	isTeleporting = false
+end
+returnButton.MouseEnter:Connect(function()
+	returnButton.BackgroundColor3 = WOOD_HOVER
+end)
+returnButton.MouseLeave:Connect(function()
+	returnButton.BackgroundColor3 = WOOD_MAIN
+end)
+yesButton.MouseEnter:Connect(function()
+	yesButton.BackgroundColor3 = GREEN_HOVER
+end)
+yesButton.MouseLeave:Connect(function()
+	yesButton.BackgroundColor3 = GREEN_MAIN
+end)
+cancelButton.MouseEnter:Connect(function()
+	cancelButton.BackgroundColor3 = SLOT_BG
+end)
+cancelButton.MouseLeave:Connect(function()
+	cancelButton.BackgroundColor3 = SLOT_INNER
+end)
+returnButton.MouseButton1Click:Connect(function()
+	if canShowButton and not isTeleporting then
+		setConfirmOpen(true)
+	end
+end)
+yesButton.MouseButton1Click:Connect(confirmAndTeleport)
+cancelButton.MouseButton1Click:Connect(function()
+	setConfirmOpen(false)
+end)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if isTeleporting or not canShowButton then return end
+	if input.KeyCode == Enum.KeyCode.H then
+		setConfirmOpen(not isConfirmOpen)
+	elseif isConfirmOpen and (input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.KeypadEnter) then
+		confirmAndTeleport()
+	elseif isConfirmOpen and input.KeyCode == Enum.KeyCode.Escape then
+		setConfirmOpen(false)
+	end
+end)
+local cachedLobbyPos = nil
+local function getLobbyAnchorPosition()
+	local lobby = workspace:FindFirstChild("Floating Lobby")
+	if lobby then
+		local portal = lobby:FindFirstChild("Portal_SunsetWoods", true)
+		if portal then
+			cachedLobbyPos = portal:GetPivot().Position
+			return cachedLobbyPos
+		end
+		local spawnLoc = lobby:FindFirstChildWhichIsA("SpawnLocation", true)
+		if spawnLoc then
+			cachedLobbyPos = spawnLoc.Position
+			return cachedLobbyPos
+		end
+	end
+	return cachedLobbyPos
+end
+local function isMenuVisible()
+	local startGui = playerGui:FindFirstChild("StartMenuGui") or playerGui:FindFirstChild("StartMenu")
+	if startGui and startGui:IsA("ScreenGui") and startGui.Enabled then
+		for _, child in ipairs(startGui:GetChildren()) do
+			if child:IsA("Frame") and child.Visible and child.BackgroundTransparency < 0.8 then
+				return true
+			end
+		end
+	end
+	return false
+end
+RunService.Heartbeat:Connect(function()
+	if isTeleporting then return end
+	local character = player.Character
+	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+	if not rootPart or isMenuVisible() then
+		canShowButton = false
+		returnOuter.Visible = false
+		if isConfirmOpen then
+			setConfirmOpen(false)
+		end
+		return
+	end
+	local lobbyPos = getLobbyAnchorPosition()
+	if lobbyPos then
+		local dist = (rootPart.Position - lobbyPos).Magnitude
+		canShowButton = dist > 85
+	else
+		canShowButton = true
+	end
+	returnOuter.Visible = canShowButton
+	if not canShowButton and isConfirmOpen then
+		setConfirmOpen(false)
+	end
+end)
+
+--- PATH: StarterGui.StatsHudClient (LocalScript) ---
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local leaderstats = player:WaitForChild("leaderstats")
+local coinsVal = leaderstats:WaitForChild("Монеты")
+local levelVal = leaderstats:WaitForChild("Уровень")
+local xpVal = player:WaitForChild("XP")
+
+-- Единая тёплая воксельная палитра
+local OUTLINE     = Color3.fromRGB(22, 16, 12)
+local WOOD_MAIN   = Color3.fromRGB(78, 56, 38)
+local WOOD_LIGHT  = Color3.fromRGB(115, 85, 58)
+local WOOD_DARK   = Color3.fromRGB(48, 34, 23)
+local SLOT_BG     = Color3.fromRGB(34, 24, 17)
+local TEXT_MAIN   = Color3.fromRGB(255, 248, 232)
+local GOLD_MAIN   = Color3.fromRGB(255, 206, 62)
+local XP_FILL     = Color3.fromRGB(98, 212, 68)
+local XP_SHINE    = Color3.fromRGB(165, 245, 130)
+
+-- Пиксель-арт монета 12x12 с объёмной тенью и чеканкой
+local COIN_PALETTE = {
+	O = Color3.fromRGB(24, 16, 10),   -- Контур
+	S = Color3.fromRGB(255, 250, 205),-- Яркий блик
+	L = Color3.fromRGB(255, 224, 92), -- Светлое золото
+	G = Color3.fromRGB(242, 184, 38), -- Основное золото
+	D = Color3.fromRGB(196, 134, 20), -- Внутренняя чеканка / тень
+	B = Color3.fromRGB(142, 90, 12),  -- Нижний объёмный ободок
+}
+
+local COIN_SPRITE = {
+	"....OOOO....",
+	"..OOLLLLOO..",
+	".OLSSLLLLGO.",
+	"OLSLLDDLLGGO",
+	"OLLLDDDDGGGO",
+	"OLLDDGGDDGGO",
+	"OLLDDGGDDGGO",
+	"OGGGDDDDGGDO",
+	"OGGGGDDGGDDO",
+	".OGGGGGGDDO.",
+	"..OOBBBBOO..",
+	"....OOOO....",
+}
+
+local function renderPixelCoin(parent)
+	local holder = Instance.new("Frame")
+	holder.Name = "CoinIcon"
+	holder.Position = UDim2.fromOffset(10, 8)
+	holder.Size = UDim2.fromOffset(24, 24) -- 12 * 2px = чёткая монетка 24x24
+	holder.BackgroundTransparency = 1
+	holder.ZIndex = 4
+	holder.Parent = parent
+
+	for y = 1, 12 do
+		local row = COIN_SPRITE[y]
+		for x = 1, 12 do
+			local ch = string.sub(row, x, x)
+			local col = COIN_PALETTE[ch]
+			if col then
+				local px = Instance.new("Frame")
+				px.Position = UDim2.fromOffset((x - 1) * 2, (y - 1) * 2)
+				px.Size = UDim2.fromOffset(2, 2)
+				px.BackgroundColor3 = col
+				px.BorderSizePixel = 0
+				px.ZIndex = 4
+				px.Parent = holder
+			end
+		end
+	end
+end
+
+local function styleVoxelText(label, isHeader)
+	label.Font = isHeader and Enum.Font.GothamBlack or Enum.Font.GothamBold
+	label.ZIndex = math.max(label.ZIndex, 4)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = OUTLINE
+	stroke.Thickness = isHeader and 2 or 1.6
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Parent = label
+
+	local shadow = Instance.new("TextLabel")
+	shadow.Name = "VoxelShadow"
+	shadow.BackgroundTransparency = 1
+	shadow.Position = UDim2.fromOffset(0, 2)
+	shadow.Size = UDim2.fromScale(1, 1)
+	shadow.Font = label.Font
+	shadow.TextSize = label.TextSize
+	shadow.TextXAlignment = label.TextXAlignment
+	shadow.TextYAlignment = label.TextYAlignment
+	shadow.TextColor3 = OUTLINE
+	shadow.TextTransparency = 0.2
+	shadow.Text = label.Text
+	shadow.ZIndex = label.ZIndex - 1
+	shadow.Parent = label
+
+	label:GetPropertyChangedSignal("Text"):Connect(function()
+		shadow.Text = label.Text
+	end)
+end
+
+local function addVoxelBevel(parent, lightCol, darkCol)
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 3)
+	top.BackgroundColor3 = lightCol or WOOD_LIGHT
+	top.BorderSizePixel = 0
+	top.ZIndex = 2
+	top.Parent = parent
+
+	local left = Instance.new("Frame")
+	left.Size = UDim2.new(0, 3, 1, 0)
+	left.BackgroundColor3 = lightCol or WOOD_LIGHT
+	left.BorderSizePixel = 0
+	left.ZIndex = 2
+	left.Parent = parent
+
+	local bottom = Instance.new("Frame")
+	bottom.AnchorPoint = Vector2.new(0, 1)
+	bottom.Position = UDim2.fromScale(0, 1)
+	bottom.Size = UDim2.new(1, 0, 0, 4)
+	bottom.BackgroundColor3 = darkCol or WOOD_DARK
+	bottom.BorderSizePixel = 0
+	bottom.ZIndex = 2
+	bottom.Parent = parent
+
+	local right = Instance.new("Frame")
+	right.AnchorPoint = Vector2.new(1, 0)
+	right.Position = UDim2.fromScale(1, 0)
+	right.Size = UDim2.new(0, 3, 1, 0)
+	right.BackgroundColor3 = darkCol or WOOD_DARK
+	right.BorderSizePixel = 0
+	right.ZIndex = 2
+	right.Parent = parent
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "StatsHudGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 20
+screenGui.Parent = playerGui
+
+-- Внешняя рамка (правый нижний угол)
+local hudFrame = Instance.new("Frame")
+hudFrame.Name = "StatsFrame"
+hudFrame.AnchorPoint = Vector2.new(1, 1)
+hudFrame.Position = UDim2.new(1, -22, 1, -18)
+hudFrame.Size = UDim2.fromOffset(244, 76)
+hudFrame.BackgroundColor3 = OUTLINE
+hudFrame.BorderSizePixel = 0
+hudFrame.Parent = screenGui
+
+-- Основная деревянная панель с 3D-фаской
+local innerPanel = Instance.new("Frame")
+innerPanel.Position = UDim2.fromOffset(3, 3)
+innerPanel.Size = UDim2.new(1, -6, 1, -6)
+innerPanel.BackgroundColor3 = WOOD_MAIN
+innerPanel.BorderSizePixel = 0
+innerPanel.Parent = hudFrame
+
+addVoxelBevel(innerPanel)
+
+-- Дизайнерская пиксельная монетка
+renderPixelCoin(innerPanel)
+
+local coinsLabel = Instance.new("TextLabel")
+coinsLabel.Name = "CoinsLabel"
+coinsLabel.Position = UDim2.fromOffset(40, 8)
+coinsLabel.Size = UDim2.new(0.55, -18, 0, 24)
+coinsLabel.BackgroundTransparency = 1
+coinsLabel.TextXAlignment = Enum.TextXAlignment.Left
+coinsLabel.TextSize = 17
+coinsLabel.TextColor3 = GOLD_MAIN
+coinsLabel.Parent = innerPanel
+styleVoxelText(coinsLabel, true)
+
+-- Вдавленная плашка уровня (справа)
+local levelOuter = Instance.new("Frame")
+levelOuter.AnchorPoint = Vector2.new(1, 0)
+levelOuter.Position = UDim2.new(1, -10, 0, 8)
+levelOuter.Size = UDim2.fromOffset(82, 24)
+levelOuter.BackgroundColor3 = OUTLINE
+levelOuter.BorderSizePixel = 0
+levelOuter.ZIndex = 3
+levelOuter.Parent = innerPanel
+
+local levelBadge = Instance.new("Frame")
+levelBadge.Position = UDim2.fromOffset(2, 2)
+levelBadge.Size = UDim2.new(1, -4, 1, -4)
+levelBadge.BackgroundColor3 = SLOT_BG
+levelBadge.BorderSizePixel = 0
+levelBadge.ZIndex = 3
+levelBadge.Parent = levelOuter
+
+local levelLabel = Instance.new("TextLabel")
+levelLabel.Name = "LevelLabel"
+levelLabel.Size = UDim2.fromScale(1, 1)
+levelLabel.BackgroundTransparency = 1
+levelLabel.TextXAlignment = Enum.TextXAlignment.Center
+levelLabel.TextSize = 13
+levelLabel.TextColor3 = TEXT_MAIN
+levelLabel.Parent = levelBadge
+styleVoxelText(levelLabel, true)
+
+-- Вдавленный пиксельный слот шкалы опыта (EXP)
+local barFrame = Instance.new("Frame")
+barFrame.Position = UDim2.fromOffset(10, 38)
+barFrame.Size = UDim2.new(1, -20, 0, 22)
+barFrame.BackgroundColor3 = OUTLINE
+barFrame.BorderSizePixel = 0
+barFrame.ZIndex = 3
+barFrame.Parent = innerPanel
+
+local barBg = Instance.new("Frame")
+barBg.Name = "XpBarBackground"
+barBg.Position = UDim2.fromOffset(2, 2)
+barBg.Size = UDim2.new(1, -4, 1, -4)
+barBg.BackgroundColor3 = SLOT_BG
+barBg.BorderSizePixel = 0
+barBg.ClipsDescendants = true
+barBg.ZIndex = 3
+barBg.Parent = barFrame
+
+local barFill = Instance.new("Frame")
+barFill.Name = "XpBarFill"
+barFill.Size = UDim2.fromScale(0, 1)
+barFill.BackgroundColor3 = XP_FILL
+barFill.BorderSizePixel = 0
+barFill.ZIndex = 3
+barFill.Parent = barBg
+
+local barFillShine = Instance.new("Frame")
+barFillShine.Size = UDim2.new(1, 0, 0, 3)
+barFillShine.BackgroundColor3 = XP_SHINE
+barFillShine.BorderSizePixel = 0
+barFillShine.ZIndex = 3
+barFillShine.Parent = barFill
+
+local xpTextLabel = Instance.new("TextLabel")
+xpTextLabel.Name = "XpText"
+xpTextLabel.Size = UDim2.fromScale(1, 1)
+xpTextLabel.BackgroundTransparency = 1
+xpTextLabel.TextSize = 12
+xpTextLabel.TextColor3 = TEXT_MAIN
+xpTextLabel.ZIndex = 5
+xpTextLabel.Parent = barBg
+styleVoxelText(xpTextLabel, false)
+
+local function formatNumber(n)
+	local formatted = tostring(math.floor(n))
+	while true do
+		local k
+		formatted, k = string.gsub(formatted, "^(-?%d+)(%d%d%d)", "%1 %2")
+		if k == 0 then break end
+	end
+	return formatted
+end
+
+local lastCoins = coinsVal.Value
+
+local function updateStatsDisplay(animate)
+	local isRu = (player:GetAttribute("Language") == "RU")
+	local coins = coinsVal.Value
+	local lvl = math.max(1, levelVal.Value)
+	local xp = math.max(0, xpVal.Value)
+	local maxXp = lvl * 50
+
+	coinsLabel.Text = formatNumber(coins)
+	levelLabel.Text = isRu and ("УР. " .. lvl) or ("LVL " .. lvl)
+	xpTextLabel.Text = string.format("EXP %d / %d", xp, maxXp)
+
+	local ratio = math.clamp(xp / maxXp, 0, 1)
+	if animate then
+		TweenService:Create(barFill, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = UDim2.fromScale(ratio, 1)
+		}):Play()
+	else
+		barFill.Size = UDim2.fromScale(ratio, 1)
+	end
+
+	if animate and coins > lastCoins then
+		coinsLabel.TextColor3 = Color3.new(1, 1, 1)
+		TweenService:Create(coinsLabel, TweenInfo.new(0.35), {
+			TextColor3 = GOLD_MAIN
+		}):Play()
+	end
+	lastCoins = coins
+end
+
+coinsVal.Changed:Connect(function() updateStatsDisplay(true) end)
+levelVal.Changed:Connect(function() updateStatsDisplay(true) end)
+xpVal.Changed:Connect(function() updateStatsDisplay(true) end)
+player:GetAttributeChangedSignal("Language"):Connect(function() updateStatsDisplay(false) end)
+
+updateStatsDisplay(false)
+
+local function isMenuVisible()
+	local startGui = playerGui:FindFirstChild("StartMenuGui") or playerGui:FindFirstChild("StartMenu")
+	if startGui and startGui:IsA("ScreenGui") and startGui.Enabled then
+		for _, child in ipairs(startGui:GetChildren()) do
+			if child:IsA("Frame") and child.Visible and child.BackgroundTransparency < 0.8 then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+RunService.Heartbeat:Connect(function()
+	hudFrame.Visible = not isMenuVisible()
+end)
+
+
+--- PATH: StarterGui.ItemInventoryClient (LocalScript) ---
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
+
+task.spawn(function()
+	for _ = 1, 10 do
+		local ok = pcall(function()
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
+		end)
+		if ok then break end
+		task.wait(0.2)
+	end
+end)
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local ownedFolder = player:WaitForChild("OwnedItems")
+local itemEvents = ReplicatedStorage:WaitForChild("ItemInventoryEvents")
+local equipEvent = itemEvents:WaitForChild("EquipItemEvent")
+
+local ITEM_SLOTS = {
+	StarterLantern = "Hand",
+	GoldenBasket = "Hand",
+	ForestBoots = "Feet",
+}
+
+local OUTLINE      = Color3.fromRGB(22, 16, 12)
+local WOOD_MAIN    = Color3.fromRGB(78, 56, 38)
+local WOOD_HOVER   = Color3.fromRGB(96, 70, 48)
+local WOOD_LIGHT   = Color3.fromRGB(115, 85, 58)
+local WOOD_DARK    = Color3.fromRGB(48, 34, 23)
+local SLOT_BG      = Color3.fromRGB(44, 32, 22)
+local SLOT_INNER   = Color3.fromRGB(30, 21, 15)
+local TEXT_MAIN    = Color3.fromRGB(255, 248, 232)
+local TEXT_SUB     = Color3.fromRGB(205, 185, 155)
+local TEXT_GOLD    = Color3.fromRGB(255, 212, 82)
+local GREEN_ACTIVE = Color3.fromRGB(68, 162, 62)
+local GREEN_LIGHT  = Color3.fromRGB(115, 215, 95)
+local GREEN_DARK   = Color3.fromRGB(38, 98, 36)
+
+local ITEM_PALETTE = {
+	O = OUTLINE,
+	M = Color3.fromRGB(110, 118, 128),
+	m = Color3.fromRGB(165, 175, 188),
+	Y = Color3.fromRGB(255, 215, 75),
+	y = Color3.fromRGB(215, 150, 35),
+	W = Color3.fromRGB(255, 250, 215),
+	S = Color3.fromRGB(190, 145, 95),
+	R = Color3.fromRGB(218, 68, 112),
+	r = Color3.fromRGB(168, 42, 82),
+	G = Color3.fromRGB(76, 158, 68),
+	g = Color3.fromRGB(48, 108, 44),
+	L = Color3.fromRGB(132, 84, 46),
+	D = Color3.fromRGB(148, 166, 118),
+	d = Color3.fromRGB(96, 112, 74),
+}
+
+local ITEM_SPRITES = {
+	StarterLantern = {
+		"......OOOO......",
+		".....OmmmmO.....",
+		"....OOOOOOOO....",
+		"...OMMMMMMMMO...",
+		"....OYYYYYYO....",
+		"....OYWWWWYO....",
+		"....OYWWWWYO....",
+		"....OYYYYYYO....",
+		"....OyyyyyyO....",
+		"...OMMMMMMMMO...",
+		"....OOOOOOOO....",
+		"................",
+		"................",
+		"................",
+		"................",
+		"................",
+	},
+	ForestSkewer = {
+		".............OO.",
+		"............OSSO",
+		"..........OORRO.",
+		".........ORRRRRO",
+		"........OORrrRO.",
+		".......OOGGO.OO.",
+		".....OORRO......",
+		"....ORRRRRO.....",
+		"...OORrrRO......",
+		"..OOGGO.OO......",
+		".OSSO...........",
+		"OSSO............",
+		".OO.............",
+		"................",
+		"................",
+		"................",
+	},
+	FriedDeathCap = {
+		"................",
+		".....OOOOOO.....",
+		"...OODDDDDDOO...",
+		"..ODdDDDDDDdDO..",
+		"..OddddddddddO..",
+		"...OOOOOOOOOO...",
+		"......OWWO......",
+		".....OOWWOO.....",
+		"......OWWO......",
+		"....OOOOOOOO....",
+		"................",
+		"................",
+		"................",
+		"................",
+		"................",
+		"................",
+	},
+	ForestBoots = {
+		"................",
+		"...OOOO..OOOO...",
+		"...OGGO..OGGO...",
+		"...OGgO..OGgO...",
+		"...OGGO..OGGO...",
+		"..OOGGO.OOGGO...",
+		".OGGGGO.OGGGGO..",
+		".OggggO.OggggO..",
+		".OLLLLO.OLLLLO..",
+		"..OOOO...OOOO...",
+		"................",
+		"................",
+		"................",
+		"................",
+		"................",
+		"................",
+	},
+	GoldenBasket = {
+		"......OOOO......",
+		"....OOLLLLOO....",
+		"...OL......LO...",
+		"...OL......LO...",
+		"..OOOOOOOOOOOO..",
+		".OYYYYYYYYYYYYO.",
+		".OYWWWWYYYYyyYO.",
+		"..OYYYYYYYYyyO..",
+		"..OyyyyyyyyyyO..",
+		"...OOOOOOOOOO...",
+		"................",
+		"................",
+		"................",
+		"................",
+		"................",
+		"................",
+	},
+}
+
+local function renderItemSprite(parent, itemKey)
+	local rows = ITEM_SPRITES[itemKey]
+	if not rows then return end
+
+	local holder = Instance.new("Frame")
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Position = UDim2.new(0.5, 0, 0.5, 4)
+	holder.Size = UDim2.fromOffset(48, 48)
+	holder.BackgroundTransparency = 1
+	holder.ZIndex = 4
+	holder.Parent = parent
+
+	for y = 1, 16 do
+		local row = rows[y]
+		for x = 1, 16 do
+			local ch = string.sub(row, x, x)
+			local col = ITEM_PALETTE[ch]
+			if col then
+				local px = Instance.new("Frame")
+				px.Position = UDim2.fromOffset((x - 1) * 3, (y - 1) * 3)
+				px.Size = UDim2.fromOffset(3, 3)
+				px.BackgroundColor3 = col
+				px.BorderSizePixel = 0
+				px.ZIndex = 4
+				px.Parent = holder
+			end
+		end
+	end
+end
+
+local function styleVoxelText(label, isHeader)
+	label.Font = isHeader and Enum.Font.GothamBlack or Enum.Font.GothamBold
+	label.ZIndex = math.max(label.ZIndex, 5)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = OUTLINE
+	stroke.Thickness = isHeader and 2.1 or 1.5
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Parent = label
+
+	local shadow = Instance.new("TextLabel")
+	shadow.Name = "VoxelShadow"
+	shadow.BackgroundTransparency = 1
+	shadow.Position = UDim2.fromOffset(0, isHeader and 3 or 2)
+	shadow.Size = UDim2.fromScale(1, 1)
+	shadow.Font = label.Font
+	shadow.TextSize = label.TextSize
+	shadow.TextWrapped = label.TextWrapped
+	shadow.TextXAlignment = label.TextXAlignment
+	shadow.TextYAlignment = label.TextYAlignment
+	shadow.TextColor3 = OUTLINE
+	shadow.TextTransparency = 0.2
+	shadow.Text = label.Text
+	shadow.ZIndex = label.ZIndex - 1
+	shadow.Parent = label
+
+	label:GetPropertyChangedSignal("Text"):Connect(function()
+		shadow.Text = label.Text
+	end)
+	label:GetPropertyChangedSignal("TextTransparency"):Connect(function()
+		shadow.TextTransparency = math.clamp(label.TextTransparency + 0.2, 0, 1)
+		stroke.Transparency = label.TextTransparency
+	end)
+end
+
+local function addVoxelBevel(parent, lightCol, darkCol, bottomSize)
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 3)
+	top.BackgroundColor3 = lightCol or WOOD_LIGHT
+	top.BorderSizePixel = 0
+	top.ZIndex = parent.ZIndex + 1
+	top.Parent = parent
+
+	local left = Instance.new("Frame")
+	left.Size = UDim2.new(0, 3, 1, 0)
+	left.BackgroundColor3 = lightCol or WOOD_LIGHT
+	left.BorderSizePixel = 0
+	left.ZIndex = parent.ZIndex + 1
+	left.Parent = parent
+
+	local bottom = Instance.new("Frame")
+	bottom.AnchorPoint = Vector2.new(0, 1)
+	bottom.Position = UDim2.fromScale(0, 1)
+	bottom.Size = UDim2.new(1, 0, 0, bottomSize or 4)
+	bottom.BackgroundColor3 = darkCol or WOOD_DARK
+	bottom.BorderSizePixel = 0
+	bottom.ZIndex = parent.ZIndex + 1
+	bottom.Parent = parent
+
+	local right = Instance.new("Frame")
+	right.AnchorPoint = Vector2.new(1, 0)
+	right.Position = UDim2.fromScale(1, 0)
+	right.Size = UDim2.new(0, 3, 1, 0)
+	right.BackgroundColor3 = darkCol or WOOD_DARK
+	right.BorderSizePixel = 0
+	right.ZIndex = parent.ZIndex + 1
+	right.Parent = parent
+end
+
+local LOCALE = {
+	EN = {
+		BtnText = "ITEMS [L]",
+		Title = "ITEM INVENTORY",
+		Subtitle = "GEAR, FOOD & COSMETICS",
+		Empty = "NO ITEMS YET. COOK AT THE CAMPFIRE OR VISIT THE LOBBY STALL!",
+		Equip = "EQUIP",
+		Equipped = "EQUIPPED",
+		Eat = "EAT",
+		Items = {
+			StarterLantern = {
+				Name = "HUNTER'S LANTERN",
+				Desc = "HAND  •  Lights up dark forest paths",
+				Color = Color3.fromRGB(255, 206, 62),
+			},
+			ForestSkewer = {
+				Name = "RUSSULA SKEWER",
+				Desc = "FOOD  •  +20% EXP Gain for 10 min",
+				Color = Color3.fromRGB(95, 225, 105),
+				Consumable = true,
+				EatToast = "ATE RUSSULA SKEWER (+20% EXP FOR 10M)!",
+				ToastColor = Color3.fromRGB(115, 235, 125),
+			},
+			FriedDeathCap = {
+				Name = "FRIED DEATH CAP",
+				Desc = "FOOD  •  Does absolutely nothing",
+				Color = Color3.fromRGB(185, 195, 165),
+				Consumable = true,
+				EatToast = "ATE FRIED DEATH CAP... NOTHING HAPPENED!",
+				ToastColor = Color3.fromRGB(195, 205, 175),
+			},
+			ForestBoots = {
+				Name = "FORESTER BOOTS",
+				Desc = "FEET  •  +3 Movement Speed",
+				Color = Color3.fromRGB(95, 225, 105),
+			},
+			GoldenBasket = {
+				Name = "GOLDEN BASKET",
+				Desc = "HAND  •  Shiny Harvest Style",
+				Color = Color3.fromRGB(255, 212, 82),
+			},
+		},
+	},
+	RU = {
+		BtnText = "ПРЕДМЕТЫ [L]",
+		Title = "ИНВЕНТАРЬ ПРЕДМЕТОВ",
+		Subtitle = "СНАРЯЖЕНИЕ, ЕДА И КОСМЕТИКА",
+		Empty = "ПОКА ПУСТО. ПРИГОТОВЬ ЕДУ НА КОСТРЕ ИЛИ ЗАГЛЯНИ В ЛОББИ!",
+		Equip = "НАДЕТЬ",
+		Equipped = "НАДЕТО",
+		Eat = "СЪЕСТЬ",
+		Items = {
+			StarterLantern = {
+				Name = "ФОНАРЬ ГРИБНИКА",
+				Desc = "В РУКУ  •  Освещает лесные тропинки",
+				Color = Color3.fromRGB(255, 206, 62),
+			},
+			ForestSkewer = {
+				Name = "ШАШЛЫК ИЗ СЫРОЕЖЕК",
+				Desc = "ЕДА  •  +20% к опыту на 10 минут",
+				Color = Color3.fromRGB(95, 225, 105),
+				Consumable = true,
+				EatToast = "СЪЕДЕН ШАШЛЫК ИЗ СЫРОЕЖЕК (+20% EXP НА 10 МИН)!",
+				ToastColor = Color3.fromRGB(115, 235, 125),
+			},
+			FriedDeathCap = {
+				Name = "ЖАРЕНАЯ ПОГАНКА",
+				Desc = "ЕДА  •  Абсолютно ничего не даёт",
+				Color = Color3.fromRGB(185, 195, 165),
+				Consumable = true,
+				EatToast = "СЪЕДЕНА ЖАРЕНАЯ ПОГАНКА... НИЧЕГО НЕ ПРОИЗОШЛО!",
+				ToastColor = Color3.fromRGB(195, 205, 175),
+			},
+			ForestBoots = {
+				Name = "САПОГИ ЛЕСНИКА",
+				Desc = "ОБУВЬ  •  +3 к скорости бега",
+				Color = Color3.fromRGB(95, 225, 105),
+			},
+			GoldenBasket = {
+				Name = "ЗОЛОТАЯ КОРЗИНКА",
+				Desc = "В РУКУ  •  Редкий облик корзины",
+				Color = Color3.fromRGB(255, 212, 82),
+			},
+		},
+	},
+}
+
+local function getLang()
+	return (player:GetAttribute("Language") == "RU") and "RU" or "EN"
+end
+
+local function isItemEquipped(id)
+	local slot = ITEM_SLOTS[id]
+	if slot == "Hand" then
+		return (player:GetAttribute("EquippedHand") == id) or (player:GetAttribute("EquippedItem") == id)
+	elseif slot == "Feet" then
+		return (player:GetAttribute("EquippedFeet") == id) or (player:GetAttribute("EquippedItem") == id)
+	end
+	return false
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ItemInventoryGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 22
+gui.Parent = playerGui
+
+	local itemsOuter = Instance.new("Frame")
+itemsOuter.Name = "ItemsButtonFrame"
+itemsOuter.AnchorPoint = Vector2.new(0.5, 1)
+itemsOuter.Position = UDim2.new(0.5, 96, 1, -18)
+itemsOuter.Size = UDim2.fromOffset(176, 48)
+itemsOuter.BackgroundColor3 = OUTLINE
+itemsOuter.BorderSizePixel = 0
+itemsOuter.Parent = gui
+local itemsBtn = Instance.new("TextButton")
+itemsBtn.Name = "ItemsButton"
+itemsBtn.Position = UDim2.fromOffset(3, 3)
+itemsBtn.Size = UDim2.new(1, -6, 1, -6)
+itemsBtn.BackgroundColor3 = WOOD_MAIN
+itemsBtn.BorderSizePixel = 0
+itemsBtn.TextColor3 = TEXT_MAIN
+itemsBtn.TextSize = 15
+itemsBtn.AutoButtonColor = false
+itemsBtn.ZIndex = 2
+itemsBtn.Parent = itemsOuter
+styleVoxelText(itemsBtn, true)
+addVoxelBevel(itemsBtn, WOOD_LIGHT, WOOD_DARK, 4)
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "ItemsWindow"
+mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+mainFrame.Position = UDim2.fromScale(0.5, 0.5)
+mainFrame.Size = UDim2.fromOffset(472, 374)
+mainFrame.BackgroundColor3 = OUTLINE
+mainFrame.BorderSizePixel = 0
+mainFrame.Visible = false
+mainFrame.Parent = gui
+local winScale = Instance.new("UIScale")
+winScale.Scale = 1
+winScale.Parent = mainFrame
+local innerWin = Instance.new("Frame")
+innerWin.Position = UDim2.fromOffset(4, 4)
+innerWin.Size = UDim2.new(1, -8, 1, -8)
+innerWin.BackgroundColor3 = WOOD_MAIN
+innerWin.BorderSizePixel = 0
+innerWin.ZIndex = 2
+innerWin.Parent = mainFrame
+addVoxelBevel(innerWin, WOOD_LIGHT, WOOD_DARK, 5)
+local topBar = Instance.new("Frame")
+topBar.Position = UDim2.fromOffset(8, 8)
+topBar.Size = UDim2.new(1, -16, 0, 56)
+topBar.BackgroundColor3 = SLOT_BG
+topBar.BorderSizePixel = 0
+topBar.ZIndex = 3
+topBar.Parent = innerWin
+addVoxelBevel(topBar, WOOD_DARK, WOOD_LIGHT, 3)
+local header = Instance.new("TextLabel")
+header.Position = UDim2.fromOffset(14, 6)
+header.Size = UDim2.new(1, -64, 0, 24)
+header.BackgroundTransparency = 1
+header.TextXAlignment = Enum.TextXAlignment.Left
+header.TextColor3 = TEXT_MAIN
+header.TextSize = 18
+header.ZIndex = 5
+header.Parent = topBar
+styleVoxelText(header, true)
+local subLabel = Instance.new("TextLabel")
+subLabel.Position = UDim2.fromOffset(14, 31)
+subLabel.Size = UDim2.new(1, -64, 0, 18)
+subLabel.BackgroundTransparency = 1
+subLabel.TextXAlignment = Enum.TextXAlignment.Left
+subLabel.TextColor3 = TEXT_GOLD
+subLabel.TextSize = 12
+subLabel.ZIndex = 5
+subLabel.Parent = topBar
+styleVoxelText(subLabel, false)
+local closeOuter = Instance.new("Frame")
+closeOuter.AnchorPoint = Vector2.new(1, 0.5)
+closeOuter.Position = UDim2.new(1, -10, 0.5, 0)
+closeOuter.Size = UDim2.fromOffset(36, 36)
+closeOuter.BackgroundColor3 = OUTLINE
+closeOuter.BorderSizePixel = 0
+closeOuter.ZIndex = 4
+closeOuter.Parent = topBar
+local closeBtn = Instance.new("TextButton")
+closeBtn.Position = UDim2.fromOffset(2, 2)
+closeBtn.Size = UDim2.new(1, -4, 1, -4)
+closeBtn.BackgroundColor3 = Color3.fromRGB(195, 58, 48)
+closeBtn.BorderSizePixel = 0
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.TextSize = 16
+closeBtn.ZIndex = 5
+closeBtn.Parent = closeOuter
+styleVoxelText(closeBtn, true)
+addVoxelBevel(closeBtn, Color3.fromRGB(235, 100, 90), Color3.fromRGB(125, 30, 25), 3)
+local emptyLabel = Instance.new("TextLabel")
+emptyLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+emptyLabel.Position = UDim2.fromScale(0.5, 0.56)
+emptyLabel.Size = UDim2.new(1, -60, 0, 60)
+emptyLabel.BackgroundTransparency = 1
+emptyLabel.TextColor3 = TEXT_SUB
+emptyLabel.TextSize = 14
+emptyLabel.TextWrapped = true
+emptyLabel.Visible = false
+emptyLabel.ZIndex = 5
+emptyLabel.Parent = innerWin
+styleVoxelText(emptyLabel, false)
+local listFrame = Instance.new("ScrollingFrame")
+listFrame.Position = UDim2.fromOffset(10, 74)
+listFrame.Size = UDim2.new(1, -20, 1, -86)
+listFrame.BackgroundTransparency = 1
+listFrame.BorderSizePixel = 0
+listFrame.ScrollBarThickness = 5
+listFrame.ScrollBarImageColor3 = WOOD_LIGHT
+listFrame.CanvasSize = UDim2.fromOffset(0, 0)
+listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+listFrame.ZIndex = 3
+listFrame.Parent = innerWin
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 8)
+layout.Parent = listFrame
+local function showEatToast(text, col)
+	local toastOuter = Instance.new("Frame")
+	toastOuter.AnchorPoint = Vector2.new(0.5, 1)
+	toastOuter.Position = UDim2.new(0.5, 0, 1, -76)
+	toastOuter.Size = UDim2.fromOffset(430, 38)
+	toastOuter.BackgroundColor3 = OUTLINE
+	toastOuter.BorderSizePixel = 0
+	toastOuter.ZIndex = 10
+	toastOuter.Parent = gui
+	local toast = Instance.new("TextLabel")
+	toast.Position = UDim2.fromOffset(3, 3)
+	toast.Size = UDim2.new(1, -6, 1, -6)
+	toast.BackgroundColor3 = SLOT_BG
+	toast.BorderSizePixel = 0
+	toast.Text = text or ""
+	toast.TextColor3 = col or Color3.fromRGB(115, 235, 125)
+	toast.TextSize = 13
+	toast.ZIndex = 11
+	toast.Parent = toastOuter
+	styleVoxelText(toast, false)
+	TweenService:Create(toastOuter, TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Position = UDim2.new(0.5, 0, 1, -118),
+		BackgroundTransparency = 1,
+	}):Play()
+	TweenService:Create(toast, TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		TextTransparency = 1,
+		BackgroundTransparency = 1,
+	}):Play()
+	task.delay(1.45, function()
+		toastOuter:Destroy()
+	end)
+end
+local function rebuildItemsList()
+	for _, child in ipairs(listFrame:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+	local dict = LOCALE[getLang()]
+	itemsBtn.Text = dict.BtnText
+	header.Text = dict.Title
+	subLabel.Text = dict.Subtitle
+	emptyLabel.Text = dict.Empty
+	local ownedChildren = ownedFolder:GetChildren()
+	emptyLabel.Visible = (#ownedChildren == 0)
+	for _, valObj in ipairs(ownedChildren) do
+		local id = valObj.Name
+		local meta = dict.Items[id]
+		if meta then
+			local isConsumable = (meta.Consumable == true)
+			local isEquipped = (not isConsumable and isItemEquipped(id))
+			local count = valObj:IsA("IntValue") and valObj.Value or 1
+			local cardOuter = Instance.new("Frame")
+			cardOuter.Name = id
+			cardOuter.Size = UDim2.new(1, -4, 0, 82)
+			cardOuter.BackgroundColor3 = OUTLINE
+			cardOuter.BorderSizePixel = 0
+			cardOuter.ZIndex = 3
+			cardOuter.Parent = listFrame
+			local card = Instance.new("Frame")
+			card.Position = UDim2.fromOffset(3, 3)
+			card.Size = UDim2.new(1, -6, 1, -6)
+			card.BackgroundColor3 = SLOT_BG
+			card.BorderSizePixel = 0
+			card.ZIndex = 3
+			card.Parent = cardOuter
+			addVoxelBevel(card, isEquipped and GREEN_LIGHT or WOOD_LIGHT, isEquipped and GREEN_DARK or WOOD_DARK, 4)
+			local iconOuter = Instance.new("Frame")
+			iconOuter.Position = UDim2.fromOffset(10, 9)
+			iconOuter.Size = UDim2.fromOffset(58, 58)
+			iconOuter.BackgroundColor3 = OUTLINE
+			iconOuter.BorderSizePixel = 0
+			iconOuter.ZIndex = 4
+			iconOuter.Parent = card
+			local icon = Instance.new("Frame")
+			icon.Position = UDim2.fromOffset(2, 2)
+			icon.Size = UDim2.new(1, -4, 1, -4)
+			icon.BackgroundColor3 = SLOT_INNER
+			icon.BorderSizePixel = 0
+			icon.ZIndex = 4
+			icon.Parent = iconOuter
+			addVoxelBevel(icon, WOOD_DARK, WOOD_LIGHT, 3)
+			renderItemSprite(icon, id)
+			local nameLbl = Instance.new("TextLabel")
+			nameLbl.Position = UDim2.fromOffset(78, 12)
+			nameLbl.Size = UDim2.new(0.48, 0, 0, 22)
+			nameLbl.BackgroundTransparency = 1
+			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+			nameLbl.TextColor3 = TEXT_MAIN
+			nameLbl.TextSize = 15
+			nameLbl.Text = isConsumable and (meta.Name .. " x" .. count) or meta.Name
+			nameLbl.ZIndex = 5
+			nameLbl.Parent = card
+			styleVoxelText(nameLbl, true)
+			local descLbl = Instance.new("TextLabel")
+			descLbl.Position = UDim2.fromOffset(78, 36)
+			descLbl.Size = UDim2.new(0.48, 0, 0, 28)
+			descLbl.BackgroundTransparency = 1
+			descLbl.TextXAlignment = Enum.TextXAlignment.Left
+			descLbl.TextColor3 = meta.Color
+			descLbl.TextSize = 12
+			descLbl.TextWrapped = true
+			descLbl.Text = meta.Desc
+			descLbl.ZIndex = 5
+			descLbl.Parent = card
+			styleVoxelText(descLbl, false)
+			local btnOuter = Instance.new("Frame")
+			btnOuter.AnchorPoint = Vector2.new(1, 0.5)
+			btnOuter.Position = UDim2.new(1, -12, 0.5, 0)
+			btnOuter.Size = UDim2.fromOffset(102, 40)
+			btnOuter.BackgroundColor3 = OUTLINE
+			btnOuter.BorderSizePixel = 0
+			btnOuter.ZIndex = 4
+			btnOuter.Parent = card
+			local actionBtn = Instance.new("TextButton")
+			actionBtn.Position = UDim2.fromOffset(2, 2)
+			actionBtn.Size = UDim2.new(1, -4, 1, -4)
+			actionBtn.BackgroundColor3 = (isEquipped or isConsumable) and GREEN_ACTIVE or SLOT_INNER
+			actionBtn.BorderSizePixel = 0
+			actionBtn.AutoButtonColor = false
+			actionBtn.Text = isConsumable and dict.Eat or (isEquipped and dict.Equipped or dict.Equip)
+			actionBtn.TextColor3 = TEXT_MAIN
+			actionBtn.TextSize = 12
+			actionBtn.ZIndex = 5
+			actionBtn.Parent = btnOuter
+			styleVoxelText(actionBtn, true)
+			if isEquipped or isConsumable then
+				addVoxelBevel(actionBtn, GREEN_LIGHT, GREEN_DARK, 3)
+			else
+				addVoxelBevel(actionBtn, WOOD_LIGHT, WOOD_DARK, 3)
+			end
+			actionBtn.MouseButton1Click:Connect(function()
+				equipEvent:FireServer(id)
+				if isConsumable and meta.EatToast then
+					showEatToast(meta.EatToast, meta.ToastColor)
+				end
+			end)
+		end
+	end
+end
+ownedFolder.ChildAdded:Connect(function(child)
+	if child:IsA("IntValue") then
+		child.Changed:Connect(rebuildItemsList)
+	end
+	rebuildItemsList()
+end)
+ownedFolder.ChildRemoved:Connect(rebuildItemsList)
+for _, child in ipairs(ownedFolder:GetChildren()) do
+	if child:IsA("IntValue") then
+		child.Changed:Connect(rebuildItemsList)
+	end
+end
+player:GetAttributeChangedSignal("EquippedItem"):Connect(rebuildItemsList)
+player:GetAttributeChangedSignal("EquippedHand"):Connect(rebuildItemsList)
+player:GetAttributeChangedSignal("EquippedFeet"):Connect(rebuildItemsList)
+player:GetAttributeChangedSignal("Language"):Connect(rebuildItemsList)
+rebuildItemsList()
+local isOpen = false
+local scaleTween = nil
+local posTween = nil
+local OPEN_POS = UDim2.fromScale(0.5, 0.5)
+local CLOSED_POS = UDim2.new(0.5, 0, 0.5, 20)
+local function cancelTweens()
+	if scaleTween then scaleTween:Cancel() scaleTween = nil end
+	if posTween then posTween:Cancel() posTween = nil end
+end
+local function setWindowOpen(targetState)
+	if isOpen == targetState then return end
+	isOpen = targetState
+	cancelTweens()
+	if isOpen then
+		local bagGui = playerGui:FindFirstChild("BackpackGui")
+		local bagWin = bagGui and bagGui:FindFirstChild("Window")
+		if bagWin and bagWin.Visible then
+			bagWin.Visible = false
+		end
+		if not mainFrame.Visible then
+			winScale.Scale = 0.92
+			mainFrame.Position = CLOSED_POS
+			mainFrame.Visible = true
+		end
+		local openInfo = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		scaleTween = TweenService:Create(winScale, openInfo, { Scale = 1 })
+		posTween = TweenService:Create(mainFrame, openInfo, { Position = OPEN_POS })
+		scaleTween:Play()
+		posTween:Play()
+	else
+		local closeInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		scaleTween = TweenService:Create(winScale, closeInfo, { Scale = 0.92 })
+		posTween = TweenService:Create(mainFrame, closeInfo, { Position = CLOSED_POS })
+		scaleTween:Play()
+		posTween:Play()
+		local closingRef = scaleTween
+		closingRef.Completed:Connect(function(state)
+			if state == Enum.PlaybackState.Completed and not isOpen then
+				mainFrame.Visible = false
+			end
+		end)
+	end
+end
+local function toggleWindow()
+	setWindowOpen(not isOpen)
+end
+itemsBtn.MouseEnter:Connect(function()
+	itemsBtn.BackgroundColor3 = WOOD_HOVER
+end)
+itemsBtn.MouseLeave:Connect(function()
+	itemsBtn.BackgroundColor3 = WOOD_MAIN
+end)
+itemsBtn.MouseButton1Click:Connect(toggleWindow)
+closeBtn.MouseButton1Click:Connect(function()
+	setWindowOpen(false)
+end)
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if input.KeyCode == Enum.KeyCode.L then
+		toggleWindow()
+	elseif input.KeyCode == Enum.KeyCode.Escape and isOpen then
+		setWindowOpen(false)
+	end
+end)
+
+--- PATH: StarterGui.SettingsClient (LocalScript) ---
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local setLangEvent = ReplicatedStorage:FindFirstChild("SetLanguageEvent")
+
+-- Единая тёплая воксельная палитра
+local OUTLINE      = Color3.fromRGB(22, 16, 12)
+local WOOD_MAIN    = Color3.fromRGB(78, 56, 38)
+local WOOD_LIGHT   = Color3.fromRGB(115, 85, 58)
+local WOOD_DARK    = Color3.fromRGB(48, 34, 23)
+local SLOT_BG      = Color3.fromRGB(44, 32, 22)
+local SLOT_INNER   = Color3.fromRGB(34, 24, 17)
+local TEXT_MAIN    = Color3.fromRGB(255, 248, 232)
+local TEXT_SUB     = Color3.fromRGB(205, 185, 155)
+local TEXT_GOLD    = Color3.fromRGB(255, 212, 82)
+local GREEN_ACTIVE = Color3.fromRGB(68, 162, 62)
+local GREEN_LIGHT  = Color3.fromRGB(115, 215, 95)
+local GREEN_DARK   = Color3.fromRGB(38, 98, 36)
+
+local LOCALE = {
+	EN = {
+		Title = "SETTINGS",
+		Subtitle = "GAME PREFERENCES & CONTROLS",
+		LangLabel = "LANGUAGE / ЯЗЫК",
+		LangDesc = "Switch interface language",
+		ShadowsLabel = "GLOBAL SHADOWS",
+		ShadowsDesc = "Disable to boost FPS on weak PCs",
+		DofLabel = "DEPTH OF FIELD",
+		DofDesc = "Soft background blur effect",
+	},
+	RU = {
+		Title = "НАСТРОЙКИ",
+		Subtitle = "ПАРАМЕТРЫ ИГРЫ И ГРАФИКИ",
+		LangLabel = "ЯЗЫК / LANGUAGE",
+		LangDesc = "Переключение языка интерфейса",
+		ShadowsLabel = "ТЕНИ В МИРЕ",
+		ShadowsDesc = "Отключи для повышения FPS",
+		DofLabel = "РАЗМЫТИЕ ФОНА",
+		DofDesc = "Мягкая глубина резкости",
+	},
+}
+
+local function getLang()
+	return (player:GetAttribute("Language") == "RU") and "RU" or "EN"
+end
+
+local function styleVoxelText(label, isHeader)
+	label.Font = isHeader and Enum.Font.GothamBlack or Enum.Font.GothamBold
+	label.ZIndex = math.max(label.ZIndex, 4)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = OUTLINE
+	stroke.Thickness = isHeader and 2.1 or 1.5
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Parent = label
+
+	local shadow = Instance.new("TextLabel")
+	shadow.Name = "VoxelShadow"
+	shadow.BackgroundTransparency = 1
+	shadow.Position = UDim2.fromOffset(0, isHeader and 3 or 2)
+	shadow.Size = UDim2.fromScale(1, 1)
+	shadow.Font = label.Font
+	shadow.TextSize = label.TextSize
+	shadow.TextXAlignment = label.TextXAlignment
+	shadow.TextYAlignment = label.TextYAlignment
+	shadow.TextColor3 = OUTLINE
+	shadow.TextTransparency = 0.2
+	shadow.Text = label.Text
+	shadow.ZIndex = label.ZIndex - 1
+	shadow.Parent = label
+
+	label:GetPropertyChangedSignal("Text"):Connect(function()
+		shadow.Text = label.Text
+	end)
+end
+
+local function addVoxelBevel(parent, lightCol, darkCol)
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 3)
+	top.BackgroundColor3 = lightCol or WOOD_LIGHT
+	top.BorderSizePixel = 0
+	top.ZIndex = 2
+	top.Parent = parent
+
+	local left = Instance.new("Frame")
+	left.Size = UDim2.new(0, 3, 1, 0)
+	left.BackgroundColor3 = lightCol or WOOD_LIGHT
+	left.BorderSizePixel = 0
+	left.ZIndex = 2
+	left.Parent = parent
+
+	local bottom = Instance.new("Frame")
+	bottom.AnchorPoint = Vector2.new(0, 1)
+	bottom.Position = UDim2.fromScale(0, 1)
+	bottom.Size = UDim2.new(1, 0, 0, 4)
+	bottom.BackgroundColor3 = darkCol or WOOD_DARK
+	bottom.BorderSizePixel = 0
+	bottom.ZIndex = 2
+	bottom.Parent = parent
+
+	local right = Instance.new("Frame")
+	right.AnchorPoint = Vector2.new(1, 0)
+	right.Position = UDim2.fromScale(1, 0)
+	right.Size = UDim2.new(0, 3, 1, 0)
+	right.BackgroundColor3 = darkCol or WOOD_DARK
+	right.BorderSizePixel = 0
+	right.ZIndex = 2
+	right.Parent = parent
+
+	return top, left, bottom, right
+end
+
+-- Пиксель-арт шестерёнка 12x12 для кнопки настроек
+local GEAR_SPRITE = {
+	"....OOOO....",
+	"..OOLLLLOO..",
+	".OLGGOOGGLO.",
+	"OLGOO..OOGLO",
+	"OGO..OO..OGO",
+	"OGO.O..O.OGO",
+	"OGO.O..O.OGO",
+	"OGO..OO..OGO",
+	"OLGOO..OOGLO",
+	".OLGGOOGGLO.",
+	"..OODDDDOO..",
+	"....OOOO....",
+}
+
+local GEAR_PALETTE = {
+	O = OUTLINE,
+	L = Color3.fromRGB(235, 228, 212),
+	G = Color3.fromRGB(185, 175, 158),
+	D = Color3.fromRGB(125, 115, 102),
+}
+
+local function renderPixelGear(parent)
+	local holder = Instance.new("Frame")
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Position = UDim2.fromScale(0.5, 0.5)
+	holder.Size = UDim2.fromOffset(24, 24)
+	holder.BackgroundTransparency = 1
+	holder.ZIndex = 4
+	holder.Parent = parent
+
+	for y = 1, 12 do
+		local row = GEAR_SPRITE[y]
+		for x = 1, 12 do
+			local ch = string.sub(row, x, x)
+			local col = GEAR_PALETTE[ch]
+			if col then
+				local px = Instance.new("Frame")
+				px.Position = UDim2.fromOffset((x - 1) * 2, (y - 1) * 2)
+				px.Size = UDim2.fromOffset(2, 2)
+				px.BackgroundColor3 = col
+				px.BorderSizePixel = 0
+				px.ZIndex = 4
+				px.Parent = holder
+			end
+		end
+	end
+	return holder
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "SettingsGui"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 26
+gui.Parent = playerGui
+
+-- Воксельная кнопка-шестерёнка справа сверху
+local gearOuter = Instance.new("Frame")
+gearOuter.Name = "SettingsGearFrame"
+gearOuter.AnchorPoint = Vector2.new(1, 0)
+gearOuter.Position = UDim2.new(1, -18, 0, 56)
+gearOuter.Size = UDim2.fromOffset(46, 46)
+gearOuter.BackgroundColor3 = OUTLINE
+gearOuter.BorderSizePixel = 0
+gearOuter.Parent = gui
+
+local gearBtn = Instance.new("TextButton")
+gearBtn.Name = "SettingsGearButton"
+gearBtn.Position = UDim2.fromOffset(3, 3)
+gearBtn.Size = UDim2.new(1, -6, 1, -6)
+gearBtn.BackgroundColor3 = WOOD_MAIN
+gearBtn.BorderSizePixel = 0
+gearBtn.Text = ""
+gearBtn.AutoButtonColor = false
+gearBtn.Parent = gearOuter
+
+addVoxelBevel(gearBtn)
+local gearIcon = renderPixelGear(gearBtn)
+
+-- Главное окно настроек
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "SettingsWindow"
+mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+mainFrame.Position = UDim2.fromScale(0.5, 0.5)
+mainFrame.Size = UDim2.fromOffset(456, 336)
+mainFrame.BackgroundColor3 = OUTLINE
+mainFrame.BorderSizePixel = 0
+mainFrame.Visible = false
+mainFrame.Parent = gui
+
+local winScale = Instance.new("UIScale")
+winScale.Scale = 1
+winScale.Parent = mainFrame
+
+local innerWin = Instance.new("Frame")
+innerWin.Position = UDim2.fromOffset(4, 4)
+innerWin.Size = UDim2.new(1, -8, 1, -8)
+innerWin.BackgroundColor3 = WOOD_MAIN
+innerWin.BorderSizePixel = 0
+innerWin.Parent = mainFrame
+
+addVoxelBevel(innerWin)
+
+-- Верхняя шапка
+local topBar = Instance.new("Frame")
+topBar.Position = UDim2.fromOffset(8, 8)
+topBar.Size = UDim2.new(1, -16, 0, 56)
+topBar.BackgroundColor3 = SLOT_BG
+topBar.BorderSizePixel = 0
+topBar.Parent = innerWin
+addVoxelBevel(topBar, WOOD_DARK, WOOD_LIGHT)
+
+local header = Instance.new("TextLabel")
+header.Position = UDim2.fromOffset(14, 6)
+header.Size = UDim2.new(1, -64, 0, 24)
+header.BackgroundTransparency = 1
+header.TextXAlignment = Enum.TextXAlignment.Left
+header.TextColor3 = TEXT_MAIN
+header.TextSize = 18
+header.Parent = topBar
+styleVoxelText(header, true)
+
+local subLabel = Instance.new("TextLabel")
+subLabel.Position = UDim2.fromOffset(14, 31)
+subLabel.Size = UDim2.new(1, -64, 0, 18)
+subLabel.BackgroundTransparency = 1
+subLabel.TextXAlignment = Enum.TextXAlignment.Left
+subLabel.TextColor3 = TEXT_GOLD
+subLabel.TextSize = 12
+subLabel.Parent = topBar
+styleVoxelText(subLabel, false)
+
+local closeOuter = Instance.new("Frame")
+closeOuter.AnchorPoint = Vector2.new(1, 0.5)
+closeOuter.Position = UDim2.new(1, -10, 0.5, 0)
+closeOuter.Size = UDim2.fromOffset(36, 36)
+closeOuter.BackgroundColor3 = OUTLINE
+closeOuter.BorderSizePixel = 0
+closeOuter.Parent = topBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Position = UDim2.fromOffset(2, 2)
+closeBtn.Size = UDim2.new(1, -4, 1, -4)
+closeBtn.BackgroundColor3 = Color3.fromRGB(195, 58, 48)
+closeBtn.BorderSizePixel = 0
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.TextSize = 16
+closeBtn.Parent = closeOuter
+styleVoxelText(closeBtn, true)
+
+addVoxelBevel(closeBtn, Color3.fromRGB(235, 100, 90), Color3.fromRGB(125, 30, 25))
+
+local listFrame = Instance.new("Frame")
+listFrame.Position = UDim2.fromOffset(10, 74)
+listFrame.Size = UDim2.new(1, -20, 1, -84)
+listFrame.BackgroundTransparency = 1
+listFrame.Parent = innerWin
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 8)
+listLayout.Parent = listFrame
+
+local function createSettingRow(orderIndex)
+	local rowOuter = Instance.new("Frame")
+	rowOuter.LayoutOrder = orderIndex
+	rowOuter.Size = UDim2.new(1, 0, 0, 72)
+	rowOuter.BackgroundColor3 = OUTLINE
+	rowOuter.BorderSizePixel = 0
+	rowOuter.Parent = listFrame
+
+	local row = Instance.new("Frame")
+	row.Position = UDim2.fromOffset(3, 3)
+	row.Size = UDim2.new(1, -6, 1, -6)
+	row.BackgroundColor3 = SLOT_BG
+	row.BorderSizePixel = 0
+	row.Parent = rowOuter
+	addVoxelBevel(row, WOOD_LIGHT, WOOD_DARK)
+
+	local title = Instance.new("TextLabel")
+	title.Position = UDim2.fromOffset(14, 10)
+	title.Size = UDim2.new(0.62, 0, 0, 22)
+	title.BackgroundTransparency = 1
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextColor3 = TEXT_MAIN
+	title.TextSize = 15
+	title.Parent = row
+	styleVoxelText(title, true)
+
+	local desc = Instance.new("TextLabel")
+	desc.Position = UDim2.fromOffset(14, 34)
+	desc.Size = UDim2.new(0.62, 0, 0, 22)
+	desc.BackgroundTransparency = 1
+	desc.TextXAlignment = Enum.TextXAlignment.Left
+	desc.TextColor3 = TEXT_SUB
+	desc.TextSize = 12
+	desc.Parent = row
+	styleVoxelText(desc, false)
+
+	local btnOuter = Instance.new("Frame")
+	btnOuter.AnchorPoint = Vector2.new(1, 0.5)
+	btnOuter.Position = UDim2.new(1, -12, 0.5, 0)
+	btnOuter.Size = UDim2.fromOffset(106, 40)
+	btnOuter.BackgroundColor3 = OUTLINE
+	btnOuter.BorderSizePixel = 0
+	btnOuter.Parent = row
+
+	local btn = Instance.new("TextButton")
+	btn.Position = UDim2.fromOffset(2, 2)
+	btn.Size = UDim2.new(1, -4, 1, -4)
+	btn.BackgroundColor3 = GREEN_ACTIVE
+		btn.BorderSizePixel = 0
+	btn.TextColor3 = TEXT_MAIN
+	btn.TextSize = 13
+	btn.AutoButtonColor = false
+	btn.Parent = btnOuter
+	styleVoxelText(btn, true)
+	local bTop, bLeft, bBottom, bRight = addVoxelBevel(btn, GREEN_LIGHT, GREEN_DARK)
+	return {
+		Row = row,
+		Title = title,
+		Desc = desc,
+		Button = btn,
+		Bevel = { Top = bTop, Left = bLeft, Bottom = bBottom, Right = bRight },
+	}
+end
+local langRow = createSettingRow(1)
+local shadowsRow = createSettingRow(2)
+local dofRow = createSettingRow(3)
+local function styleToggleButton(rowUI, isActive, text)
+	rowUI.Button.Text = text
+	if isActive then
+		rowUI.Button.BackgroundColor3 = GREEN_ACTIVE
+		rowUI.Bevel.Top.BackgroundColor3 = GREEN_LIGHT
+		rowUI.Bevel.Left.BackgroundColor3 = GREEN_LIGHT
+		rowUI.Bevel.Bottom.BackgroundColor3 = GREEN_DARK
+		rowUI.Bevel.Right.BackgroundColor3 = GREEN_DARK
+	else
+		rowUI.Button.BackgroundColor3 = SLOT_INNER
+		rowUI.Bevel.Top.BackgroundColor3 = WOOD_LIGHT
+		rowUI.Bevel.Left.BackgroundColor3 = WOOD_LIGHT
+		rowUI.Bevel.Bottom.BackgroundColor3 = WOOD_DARK
+		rowUI.Bevel.Right.BackgroundColor3 = WOOD_DARK
+	end
+end
+local function refreshSettingsUI()
+	local lang = getLang()
+	local dict = LOCALE[lang]
+	header.Text = dict.Title
+	subLabel.Text = dict.Subtitle
+	langRow.Title.Text = dict.LangLabel
+	langRow.Desc.Text = dict.LangDesc
+	styleToggleButton(langRow, true, lang == "RU" and "РУССКИЙ" or "ENGLISH")
+	local shadowsOn = Lighting.GlobalShadows
+	shadowsRow.Title.Text = dict.ShadowsLabel
+	shadowsRow.Desc.Text = dict.ShadowsDesc
+	styleToggleButton(shadowsRow, shadowsOn, shadowsOn and (lang == "RU" and "ВКЛ" or "ON") or (lang == "RU" and "ВЫКЛ" or "OFF"))
+	local dof = Lighting:FindFirstChildOfClass("DepthOfFieldEffect")
+	local dofOn = dof and dof.Enabled or false
+	dofRow.Title.Text = dict.DofLabel
+	dofRow.Desc.Text = dict.DofDesc
+	styleToggleButton(dofRow, dofOn, dofOn and (lang == "RU" and "ВКЛ" or "ON") or (lang == "RU" and "ВЫКЛ" or "OFF"))
+end
+-- Обработчики переключателей
+langRow.Button.MouseButton1Click:Connect(function()
+	local nextLang = (getLang() == "RU") and "EN" or "RU"
+	player:SetAttribute("Language", nextLang)
+	if setLangEvent then
+		setLangEvent:FireServer(nextLang)
+	end
+	refreshSettingsUI()
+end)
+shadowsRow.Button.MouseButton1Click:Connect(function()
+	Lighting.GlobalShadows = not Lighting.GlobalShadows
+	refreshSettingsUI()
+end)
+dofRow.Button.MouseButton1Click:Connect(function()
+	local dof = Lighting:FindFirstChildOfClass("DepthOfFieldEffect")
+	if dof then
+		dof.Enabled = not dof.Enabled
+	end
+	refreshSettingsUI()
+end)
+player:GetAttributeChangedSignal("Language"):Connect(refreshSettingsUI)
+refreshSettingsUI()
+-- Плавное открытие / закрытие окна настроек
+local isOpen = false
+local scaleTween = nil
+local posTween = nil
+local OPEN_POS = UDim2.fromScale(0.5, 0.5)
+local CLOSED_POS = UDim2.new(0.5, 0, 0.5, 24)
+local function cancelTweens()
+	if scaleTween then scaleTween:Cancel() scaleTween = nil end
+	if posTween then posTween:Cancel() posTween = nil end
+end
+local function setWindowOpen(targetState)
+	if isOpen == targetState then return end
+	isOpen = targetState
+	cancelTweens()
+	if isOpen then
+		refreshSettingsUI()
+		if not mainFrame.Visible then
+			winScale.Scale = 0.92
+			mainFrame.Position = CLOSED_POS
+			mainFrame.Visible = true
+		end
+		local openInfo = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		scaleTween = TweenService:Create(winScale, openInfo, { Scale = 1 })
+		posTween = TweenService:Create(mainFrame, openInfo, { Position = OPEN_POS })
+		scaleTween:Play()
+		posTween:Play()
+		TweenService:Create(gearIcon, TweenInfo.new(0.25), { Rotation = 90 }):Play()
+	else
+		local closeInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		scaleTween = TweenService:Create(winScale, closeInfo, { Scale = 0.92 })
+		posTween = TweenService:Create(mainFrame, closeInfo, { Position = CLOSED_POS })
+		scaleTween:Play()
+		posTween:Play()
+		TweenService:Create(gearIcon, TweenInfo.new(0.25), { Rotation = 0 }):Play()
+		local closingRef = scaleTween
+		closingRef.Completed:Connect(function(state)
+			if state == Enum.PlaybackState.Completed and not isOpen then
+				mainFrame.Visible = false
+			end
+		end)
+	end
+end
+gearBtn.MouseEnter:Connect(function()
+	gearBtn.BackgroundColor3 = Color3.fromRGB(94, 68, 46)
+end)
+gearBtn.MouseLeave:Connect(function()
+	gearBtn.BackgroundColor3 = WOOD_MAIN
+end)
+gearBtn.MouseButton1Click:Connect(function()
+	setWindowOpen(not isOpen)
+end)
+closeBtn.MouseButton1Click:Connect(function()
+	setWindowOpen(false)
+end)
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if input.KeyCode == Enum.KeyCode.Escape and isOpen then
+		setWindowOpen(false)
+	end
+end)
+-- Сдвигаем шестерёнку ниже, если открыта таблица лидеров на Tab, и прячем в стартовом меню
+local function isMenuVisible()
+	local startGui = playerGui:FindFirstChild("StartMenuGui") or playerGui:FindFirstChild("StartMenu")
+	if startGui and startGui:IsA("ScreenGui") and startGui.Enabled then
+		for _, child in ipairs(startGui:GetChildren()) do
+			if child:IsA("Frame") and child.Visible and child.BackgroundTransparency < 0.8 then
+				return true
+			end
+		end
+	end
+	return false
+end
+RunService.Heartbeat:Connect(function()
+	if isMenuVisible() then
+		gearOuter.Visible = false
+		if isOpen then setWindowOpen(false) end
+		return
+	end
+	gearOuter.Visible = true
+	local playerListOpen = true
+	pcall(function()
+		playerListOpen = StarterGui:GetCoreGuiEnabled(Enum.CoreGuiType.PlayerList)
+	end)
+	local targetY = playerListOpen and 148 or 56
+	if gearOuter.Position.Y.Offset ~= targetY then
+		gearOuter.Position = UDim2.new(1, -18, 0, targetY)
+	end
+end)
+
+
