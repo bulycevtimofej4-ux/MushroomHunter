@@ -15,11 +15,27 @@
       }
     },
 
+    "StarterGui": {
+      "$className": "StarterGui",
+      "$ignoreUnknownInstances": true,
+      "$path": "src/client/StarterGui"
+    },
+
     "StarterPlayer": {
+      "$properties": {
+        "DevComputerConstraints": 0,
+        "DevMobileConstraints": 0,
+        "DevConsoleVisible": "never"
+      },
       "StarterPlayerScripts": {
+        "$ignoreUnknownInstances": true,
         "Client": {
           "$path": "src/client"
         }
+      },
+      "StarterCharacterScripts": {
+        "$ignoreUnknownInstances": true,
+        "$path": "src/character"
       }
     },
 
